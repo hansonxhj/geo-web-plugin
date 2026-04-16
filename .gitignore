@@ -1,0 +1,8 @@
+.git
+.gitconfig
+.workspace
+.idea
+.vscode
+.DS_Store
+.workbuddy
+/dom/*.md
