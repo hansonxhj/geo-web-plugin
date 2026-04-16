@@ -1,45 +1,6 @@
 // content_qwen.js - Qwen (千问) 自动化脚本
 
-console.log('[GEO Qwen] 内容脚本注入 (含剪贴板拦截)');
-
-// ==================== 跨域剪贴板拦截 (注入 main world) ====================
-const _geoScript = document.createElement('script');
-_geoScript.textContent = `
-    function geoEmit(text) {
-        if (!text) return;
-        if (!text.includes('http')) return;
-        let div = document.getElementById('geo-share-link-div');
-        if (!div) {
-            div = document.createElement('div');
-            div.id = 'geo-share-link-div';
-            div.style.display = 'none';
-            document.documentElement.appendChild(div);
-        }
-        div.innerText = text;
-    }
-    const _origWrite = navigator.clipboard.writeText;
-    navigator.clipboard.writeText = function(text) {
-        geoEmit(text);
-        return _origWrite.call(navigator.clipboard, text);
-    };
-    const _origExec = document.execCommand;
-    document.execCommand = function(cmd, ...args) {
-        if (cmd.toLowerCase() === 'copy') {
-            let text = window.getSelection().toString();
-            if (!text && document.activeElement && (document.activeElement.value || document.activeElement.innerText)) {
-                text = document.activeElement.value || document.activeElement.innerText;
-            }
-            geoEmit(text);
-        }
-        return _origExec.apply(this, [cmd, ...args]);
-    };
-    document.addEventListener('copy', (e) => {
-        let text = window.getSelection()?.toString();
-        if (text) geoEmit(text);
-    }, true);
-`;
-document.documentElement.appendChild(_geoScript);
-_geoScript.remove();
+console.log('[GEO Qwen] 内容脚本注入 (精简版)');
 
 let _aborted = false;
 

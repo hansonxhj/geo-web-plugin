@@ -10,40 +10,8 @@
 
 console.log('[GEO DeepSeek] 内容脚本注入');
 
-// ==================== 跨域剪贴板拦截 ====================
-const _geoScript = document.createElement('script');
-_geoScript.textContent = `
-    function geoEmit(text) {
-        if (!text || !text.startsWith('http')) return;
-        let div = document.getElementById('geo-share-link-div');
-        if (!div) {
-            div = document.createElement('div');
-            div.id = 'geo-share-link-div';
-            div.style.display = 'none';
-            document.documentElement.appendChild(div);
-        }
-        div.innerText = text;
-    }
-    const _origWrite = navigator.clipboard.writeText;
-    navigator.clipboard.writeText = function(text) {
-        geoEmit(text);
-        return _origWrite.call(navigator.clipboard, text);
-    };
-    const _origExec = document.execCommand;
-    document.execCommand = function(cmd, ...args) {
-        if (cmd.toLowerCase() === 'copy') {
-            let text = window.getSelection().toString();
-            if (!text && document.activeElement && document.activeElement.value) {
-                const el = document.activeElement;
-                text = el.value.substring(el.selectionStart, el.selectionEnd);
-            }
-            geoEmit(text);
-        }
-        return _origExec.apply(this, [cmd, ...args]);
-    };
-`;
-document.documentElement.appendChild(_geoScript);
-_geoScript.remove();
+
+console.log('[GEO DeepSeek] 内容脚本注入 (精简版)');
 
 let _aborted = false;
 

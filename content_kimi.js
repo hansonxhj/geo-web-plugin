@@ -11,56 +11,8 @@
 // 分享按钮: SVG name="Share_a", class=iconify, 父级 .icon
 // 复制链接: .simple-button.size-medium.main-button
 
-// ==================== 跨域剪贴板拦截 (注入 main world) ====================
-const _geoScript = document.createElement('script');
-_geoScript.textContent = `
-    function geoEmit(text) {
-        if (!text) return;
-        // 允许包含 http 的任何字符串，防止带前缀
-        if (!text.includes('http')) return;
-        
-        let div = document.getElementById('geo-share-link-div');
-        if (!div) {
-            div = document.createElement('div');
-            div.id = 'geo-share-link-div';
-            div.style.display = 'none';
-            document.documentElement.appendChild(div);
-        }
-        div.innerText = text;
-        console.log('[GEO Injected] Intercepted link:', text);
-    }
 
-    // 1. 拦截现代 navigator.clipboard.writeText
-    const _origWrite = navigator.clipboard.writeText;
-    navigator.clipboard.writeText = function(text) {
-        geoEmit(text);
-        return _origWrite.call(navigator.clipboard, text);
-    };
-
-    // 2. 拦截旧式 document.execCommand('copy')
-    const _origExec = document.execCommand;
-    document.execCommand = function(cmd, ...args) {
-        if (cmd.toLowerCase() === 'copy') {
-            // 尝试获取当前选中的文本
-            let text = window.getSelection().toString();
-            if (!text && document.activeElement && (document.activeElement.value || document.activeElement.innerText)) {
-                text = document.activeElement.value || document.activeElement.innerText;
-            }
-            geoEmit(text);
-        }
-        return _origExec.apply(this, [cmd, ...args]);
-    };
-
-    // 3. 拦截通过事件触发的复制 (最可靠)
-    document.addEventListener('copy', (e) => {
-        let text = window.getSelection()?.toString();
-        if (text) geoEmit(text);
-    }, true);
-`;
-document.documentElement.appendChild(_geoScript);
-_geoScript.remove();
-
-console.log('[GEO Kimi] 内容脚本注入 (含剪贴板拦截)');
+console.log('[GEO Kimi] 内容脚本注入 (精简版)');
 
 let _aborted = false; // 中断标志
 
