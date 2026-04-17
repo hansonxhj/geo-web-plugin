@@ -208,10 +208,12 @@ body {
 .platform-chips {
   display: flex;
   gap: 8px;
+  flex-wrap: wrap;
 }
 
 .chip {
   cursor: pointer;
+  flex: 0 0 auto;
 }
 
 .chip input[type="checkbox"] {
@@ -232,6 +234,7 @@ body {
   transition: all 0.2s;
   cursor: pointer;
   user-select: none;
+  white-space: nowrap;
 }
 
 .chip input:checked~.chip-inner {
@@ -256,6 +259,22 @@ body {
 
 .yuanbao-dot {
   background: var(--yuanbao-color);
+}
+
+.qwen-dot {
+  background: var(--qwen-color);
+}
+
+.deepseek-dot {
+  background: var(--deepseek-color);
+}
+
+.minimax-dot {
+  background: var(--minimax-color);
+}
+
+.glm-dot {
+  background: var(--glm-color);
 }
 
 /* ===== QUESTIONS LIST ===== */
