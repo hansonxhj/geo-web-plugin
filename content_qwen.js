@@ -96,9 +96,93 @@ async function runAuto(question) {
 
 // ==================== 获取分享链接 ====================
 async function getShareLink() {
+    const findByXPath = (xpath) => {
+        try {
+            return document.evaluate(xpath, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue;
+        } catch (_) {
+            return null;
+        }
+    };
+    const isVisible = (el) => {
+        if (!el) return false;
+        if (el.offsetParent === null) return false;
+        const rect = el.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0;
+    };
+    const getOpenMenu = () =>
+        Array.from(document.querySelectorAll('[role="menu"]')).find(isVisible) || null;
+    const clickLikeUser = (el) => {
+        const mouseOpts = { bubbles: true, cancelable: true, view: window };
+        try { el.dispatchEvent(new PointerEvent('pointerdown', { ...mouseOpts, pointerType: 'mouse' })); } catch (_) { }
+        try { el.dispatchEvent(new PointerEvent('pointerup', { ...mouseOpts, pointerType: 'mouse' })); } catch (_) { }
+        el.dispatchEvent(new MouseEvent('mousedown', mouseOpts));
+        el.dispatchEvent(new MouseEvent('mouseup', mouseOpts));
+        el.click();
+    };
+    const findShareMenuItem = () => {
+        const menu = getOpenMenu();
+        if (!menu) return null;
+        const items = Array.from(menu.querySelectorAll('[role="menuitem"]'))
+            .filter(isVisible);
+        return items.find(el =>
+            el.textContent.includes('分享此对话') ||
+            el.querySelector('[data-icon-type="qwpcicon-share2"]')
+        ) || null;
+    };
+    const findMoreButton = () => {
+        const preferred = findByXPath('/html/body/div/div/div[1]/aside/div/div/div[2]/div[1]/div[4]/div/button');
+        if (isVisible(preferred)) return preferred;
+
+        const sidebarButtons = Array.from(
+            document.querySelectorAll('aside button[aria-haspopup="menu"], aside button')
+        ).filter(btn =>
+            isVisible(btn) &&
+            (btn.querySelector('[data-icon-type="qwpcicon-more"]') || btn.innerHTML.includes('qwpcicon-more'))
+        );
+
+        if (sidebarButtons.length > 0) {
+            return sidebarButtons[sidebarButtons.length - 1];
+        }
+
+        const anyMore = Array.from(document.querySelectorAll('button')).find(btn =>
+            isVisible(btn) &&
+            (btn.querySelector('[data-icon-type="qwpcicon-more"]') || btn.innerHTML.includes('qwpcicon-more'))
+        );
+        return anyMore || null;
+    };
+    const openMoreMenu = async (moreBtn, sessionRow) => {
+        for (let i = 0; i < 6; i++) {
+            if (_aborted) throw new Error('已中断');
+
+            for (const el of [sessionRow, moreBtn]) {
+                if (!el) continue;
+                el.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
+                el.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+                el.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
+            }
+            try { moreBtn.scrollIntoView({ block: 'center', inline: 'center' }); } catch (_) { }
+            moreBtn.focus();
+            clickLikeUser(moreBtn);
+            await sleep(350 + i * 120);
+
+            if (moreBtn.getAttribute('aria-expanded') === 'true' || getOpenMenu()) {
+                return true;
+            }
+
+            // 兜底：键盘触发
+            moreBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+            moreBtn.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', bubbles: true, cancelable: true }));
+            await sleep(220);
+            if (moreBtn.getAttribute('aria-expanded') === 'true' || getOpenMenu()) {
+                return true;
+            }
+        }
+        return false;
+    };
+
     // 1. 先定位到“会话行”容器 (因为更多按钮可能是悬停才显示的)
     // 优先通过 ID 路径或通用侧边栏项查找
-    let sessionRow = byXPath('//*[@id="new-nav-tab-wrapper"]/div/div/div[2]/div[1]/div[4]/div')
+    const sessionRow = findByXPath('//*[@id="new-nav-tab-wrapper"]/div/div/div[2]/div[1]/div[4]/div')
                   || document.querySelector('aside .flex.items-center.cursor-pointer')
                   || document.querySelector('[class*="nav-item"]');
 
@@ -109,51 +193,37 @@ async function getShareLink() {
         await sleep(600);
     }
 
-    // 2. 侧边栏更多按钮 (优先使用物理 ID 或图标)
-    let moreBtn = sessionRow?.querySelector('[data-icon-type="qwpcicon-more"]')?.closest('button')
-               || byXPath('/html/body/div/div/div[1]/aside/div/div/div[2]/div[1]/div[4]/div/button')
-               || document.querySelector('button[aria-haspopup="menu"]')
-               || Array.from(document.querySelectorAll('button')).find(b => b.innerHTML.includes('qwpcicon-more'));
-    
-    if (!moreBtn) throw new Error('找不到侧边栏更多设置按钮 (Qwen)');
-    
-    // 再次确保悬停按钮本身
-    moreBtn.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
-    moreBtn.focus();
-    
-    const po = { bubbles: true, cancelable: true, view: window, pointerType: 'mouse' };
-    moreBtn.dispatchEvent(new PointerEvent('pointerdown', po));
-    moreBtn.dispatchEvent(new PointerEvent('pointerup', po));
-    moreBtn.click();
-    
-    log('已尝试（悬停容器+物理点击）更多按钮，等待菜单...');
-    await sleep(1000);
+    // 2. 侧边栏更多按钮
+    const moreBtn = sessionRow?.querySelector('[data-icon-type="qwpcicon-more"]')?.closest('button')
+               || findMoreButton();
 
-    // 2. 找到"分享此对话"并在菜单中点击
+    if (!moreBtn) throw new Error('找不到侧边栏更多设置按钮 (Qwen)');
+
+    log('已尝试（悬停容器+物理点击）更多按钮，等待菜单...');
+    const opened = await openMoreMenu(moreBtn, sessionRow);
+    if (!opened) throw new Error('更多菜单未成功打开');
+
+    // 3. 找到"分享此对话"并在菜单中点击
     let shareItem = null;
-    for (let w = 0; w < 15; w++) {
-        // 先找菜单容器 [role="menu"]
-        const menu = document.querySelector('[role="menu"]') || document.body;
-        shareItem = Array.from(menu.querySelectorAll('[role="menuitem"], .relative.cursor-pointer'))
-            .find(el => (el.textContent.includes('分享') || el.querySelector('[data-icon-type="qwpcicon-share2"]')) && el.offsetHeight > 0);
-        
+    for (let w = 0; w < 20; w++) {
+        shareItem = findShareMenuItem();
         if (shareItem) break;
+        if (w === 7 || w === 14) {
+            await openMoreMenu(moreBtn, sessionRow);
+        }
         await sleep(400);
     }
-    
+
     if (!shareItem) {
-        // 自动重试：如果菜单没出来，尝试再次点击
-        moreBtn.click();
-        await sleep(500);
         throw new Error('找不到分享菜单项 (菜单可能未弹出)');
     }
-    
+
     // 点击进入分享弹窗
-    shareItem.click();
+    clickLikeUser(shareItem);
     log('已点击"分享"菜单项，等待弹窗...');
     await sleep(1500);
 
-    // 3. 弹出分享弹窗，点击"复制链接"
+    // 4. 弹出分享弹窗，点击"复制链接"
     let copyBtn = null;
     for (let w = 0; w < 15; w++) {
         copyBtn = Array.from(document.querySelectorAll('button'))
@@ -165,10 +235,7 @@ async function getShareLink() {
     if (!copyBtn) throw new Error('找不到复制链接按钮');
 
     // 模拟更真实的点击序列
-    const mouseOpts = { bubbles: true, cancelable: true, view: window };
-    copyBtn.dispatchEvent(new MouseEvent('mousedown', mouseOpts));
-    copyBtn.dispatchEvent(new MouseEvent('mouseup', mouseOpts));
-    copyBtn.click();
+    clickLikeUser(copyBtn);
     log('已点击复制按钮，开始直接读取粘贴板...');
     
     // 等待链接产生
@@ -189,6 +256,14 @@ async function getShareLink() {
     }
 
     return '(获取分享链接未能在规定时间完成)';
+}
+
+function byXPath(xpath) {
+    try {
+        return document.evaluate(xpath, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue;
+    } catch (_) {
+        return null;
+    }
 }
 
 // ==================== 监听入口 ====================

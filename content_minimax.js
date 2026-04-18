@@ -129,10 +129,21 @@ async function waitForStopButtonGone(timeout = 120000) {
 }
 
 function grabReply() {
+    // 优先使用当前页面结构（dom/MiniMax.md）：.matrix-markdown
+    const markdownBlocks = Array.from(document.querySelectorAll('.matrix-markdown'))
+        .filter(el => el.offsetHeight > 0);
+    if (markdownBlocks.length > 0) {
+        return markdownBlocks[markdownBlocks.length - 1].innerText?.trim() || '';
+    }
+
+    // 兼容历史结构
     const wraps = document.querySelectorAll('.message-content-box');
-    if (wraps.length === 0) return '';
-    const last = wraps[wraps.length - 1];
-    return last.innerText.trim();
+    if (wraps.length > 0) {
+        const last = wraps[wraps.length - 1];
+        return last.innerText?.trim() || '';
+    }
+
+    return '';
 }
 
 async function clickShareButton() {

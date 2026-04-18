@@ -226,8 +226,21 @@ async function clickCopyLink() {
     await sleep(1000);
     navigator.clipboard.writeText = orig;
 
-    if (captured?.startsWith('http')) return captured;
-    try { const t = await navigator.clipboard.readText(); if (t?.startsWith('http')) return t; } catch (_) { }
+    const extractLink = (text) => {
+        if (!text || !text.includes('http')) return null;
+        const matched = text.match(/https?:\/\/[^\s]+/);
+        return matched ? matched[0] : text;
+    };
+
+    const capturedLink = extractLink(captured);
+    if (capturedLink) return capturedLink;
+
+    try {
+        const t = await navigator.clipboard.readText();
+        const textLink = extractLink(t);
+        if (textLink) return textLink;
+    } catch (_) { }
+
     return window.location.href;
 }
 
