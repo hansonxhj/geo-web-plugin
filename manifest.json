@@ -5,10 +5,8 @@
   "description": "生成引擎优化(GEO)量化统计 - 自动在多个AI平台提问并记录回复",
   "permissions": [
     "activeTab",
-    "scripting",
     "tabs",
-    "storage",
-    "windows"
+    "storage"
   ],
   "host_permissions": [
     "*://*.kimi.com/*",
@@ -33,7 +31,7 @@
   "content_scripts": [
     {
       "matches": [
-        "https://www.kimi.com/chat/"
+        "https://www.kimi.com/chat/*"
       ],
       "js": [
         "content_kimi.js"
@@ -60,7 +58,7 @@
     },
     {
       "matches": [
-        "https://www.qianwen.com/"
+        "https://www.qianwen.com/*"
       ],
       "js": [
         "content_qwen.js"

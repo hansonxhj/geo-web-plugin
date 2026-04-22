@@ -83,14 +83,16 @@ async function runAuto(question) {
     const reply = contentEls.length > 0 ? contentEls[contentEls.length - 1].innerText : '(未捕获到回答内容)';
 
     // 4. 获取分享链接
-    let shareLink = '(获取失败)';
+    let shareLink = null;
     try {
         shareLink = await getShareLink();
     } catch (e) {
         log(`获取链接失败: ${e.message}`);
-        shareLink = `(获取失败: ${e.message})`;
     }
 
+    if (!shareLink) {
+        throw new Error('获取分享链接失败，请检查分享功能是否正常');
+    }
     return { success: true, reply, link: shareLink };
 }
 
@@ -255,7 +257,7 @@ async function getShareLink() {
         }
     }
 
-    return '(获取分享链接未能在规定时间完成)';
+    throw new Error('获取分享链接超时，请检查是否授予了剪贴板读取权限');
 }
 
 function byXPath(xpath) {

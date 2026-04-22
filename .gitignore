@@ -6,3 +6,15 @@
 .DS_Store
 .workbuddy
 /dom/*.md
+
+# OpenClaw Agent 工作区文件
+.openclaw/
+AGENTS.md
+HEARTBEAT.md
+IDENTITY.md
+SOUL.md
+TOOLS.md
+USER.md
+MEMORY.md
+memory/
+BOOTSTRAP.md

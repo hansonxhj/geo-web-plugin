@@ -15,6 +15,19 @@
 console.log('[GEO Kimi] 内容脚本注入 (精简版)');
 
 let _aborted = false; // 中断标志
+let _clipboardCapture = null; // 剪贴板拦截捕获
+
+// ==================== 剪贴板拦截 ====================
+// 拦截 navigator.clipboard.writeText，捕获 Kimi 写入的分享链接
+const _origClipboardWrite = navigator.clipboard.writeText.bind(navigator.clipboard);
+navigator.clipboard.writeText = function(text) {
+    if (text && text.startsWith('http')) {
+        _clipboardCapture = text;
+        log('剪贴板拦截捕获: ' + text.substring(0, 60));
+    }
+    return _origClipboardWrite(text);
+};
+log('✓ 剪贴板拦截已安装');
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (msg.type === 'GEO_ASK') {
@@ -83,10 +96,18 @@ async function runFlow(question) {
     const shareLink = await clickCopyLink();
     log(`链接: ${shareLink}`);
 
-    // 关闭分享弹窗
-    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    // 关闭分享弹窗（精准查找）
+    const closeBtn = document.querySelector('.modal-close, [aria-label="关闭"], .share-dialog .close');
+    if (closeBtn) {
+        closeBtn.click();
+    } else {
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    }
 
-    return { success: true, reply: reply || '(获取失败)', link: shareLink || window.location.href };
+    if (!shareLink) {
+        throw new Error('获取分享链接失败，请检查分享功能是否正常');
+    }
+    return { success: true, reply: reply || '(获取失败)', link: shareLink };
 }
 
 // ============================================================
@@ -260,27 +281,63 @@ function grabReply() {
 // 特征: SVG[name="Share_a"] 的父级 div.icon
 // ============================================================
 async function clickShareButton() {
+    log('开始查找分享按钮...');
+
     // 方式1: XPath
     const shareByXPath = byXPath('/html/body/div[1]/div/div[1]/div[2]/div/div/div[1]/div[2]/div/div[2]/div');
+    log(`XPath查找结果: ${shareByXPath ? '找到' : '未找到'}`);
     if (shareByXPath) {
+        log('点击分享按钮 (XPath方式)');
         shareByXPath.click();
-        log('分享按钮点击 (XPath)');
+        await sleep(1000);
+        log('分享按钮点击完成，等待分享面板弹出...');
         return;
     }
 
     // 方式2: 通过 SVG name="Share_a" 找父级 .icon
+    log('尝试通过SVG查找分享按钮...');
     const svgShare = document.querySelector('svg[name="Share_a"]');
+    log(`SVG[name="Share_a"]查找结果: ${svgShare ? '找到' : '未找到'}`);
     if (svgShare) {
         const iconDiv = svgShare.closest('.icon') || svgShare.parentElement;
-        if (iconDiv) { iconDiv.click(); log('分享按钮点击 (SVG Share_a)'); return; }
+        log(`SVG父级元素: ${iconDiv ? iconDiv.className : '未找到'}`);
+        if (iconDiv) {
+            iconDiv.click();
+            log('分享按钮点击 (SVG Share_a)');
+            await sleep(1000);
+            return;
+        }
     }
 
     // 方式3: 遍历所有可点击元素，找分享图标
-    for (const el of document.querySelectorAll('[class*="icon"]')) {
+    log('尝试遍历查找分享图标...');
+    const icons = document.querySelectorAll('[class*="icon"]');
+    log(`找到 ${icons.length} 个包含icon的元素`);
+    for (const el of icons) {
         if (el.querySelector('svg[name="Share_a"]')) {
             el.click();
             log('分享按钮点击 (class icon + Share_a)');
+            await sleep(1000);
             return;
+        }
+    }
+
+    // 方式4: 查找所有可能的分享相关元素
+    log('尝试查找所有share相关元素...');
+    const allSvgs = document.querySelectorAll('svg');
+    log(`页面共有 ${allSvgs.length} 个SVG元素`);
+    for (const svg of allSvgs) {
+        const name = svg.getAttribute('name') || '';
+        const classList = svg.className?.baseVal || svg.className || '';
+        if (name.toLowerCase().includes('share') || classList.includes('share')) {
+            log(`找到分享相关SVG: name=${name}, class=${classList}`);
+            const parent = svg.closest('div[class*="icon"]') || svg.parentElement;
+            if (parent) {
+                parent.click();
+                log('点击分享SVG父元素');
+                await sleep(1000);
+                return;
+            }
         }
     }
 
@@ -294,46 +351,103 @@ async function clickShareButton() {
 // ============================================================
 async function clickCopyLink() {
     let copyBtn = null;
+    log('开始查找复制链接按钮...');
 
-    // 1. 查找“复制链接”按钮
+    // 1. 查找"复制链接"按钮
     for (let i = 0; i < 16; i++) {
-        copyBtn = byXPath('/html/body/div[1]/div/div[1]/div[2]/div/div/div[2]/div/div/div/div[2]/div[2]/div[2]/div[2]')
-            || Array.from(document.querySelectorAll('.simple-button.size-medium.main-button'))
-               .find(btn => btn.querySelector('svg[name="Link"]'))
-            || Array.from(document.querySelectorAll('div, span, button'))
-               .find(el => el.children.length === 0 && el.textContent.trim() === '复制链接')
-               ?.closest('.simple-button, button');
-
-        if (copyBtn) break;
+        log(`第 ${i + 1} 次查找复制按钮...`);
+        
+        // 方法1: XPath
+        copyBtn = byXPath('/html/body/div[1]/div/div[1]/div[2]/div/div/div[2]/div/div/div/div[2]/div[2]/div[2]/div[2]');
+        if (copyBtn) {
+            log('XPath方式找到复制按钮');
+            break;
+        }
+        
+        // 方法2: 查找 .simple-button 包含 Link SVG
+        const simpleBtns = document.querySelectorAll('.simple-button.size-medium.main-button');
+        if (simpleBtns.length > 0) {
+            log(`找到 ${simpleBtns.length} 个 .simple-button`);
+            copyBtn = Array.from(simpleBtns).find(btn => btn.querySelector('svg[name="Link"]'));
+            if (copyBtn) {
+                log('通过simple-button找到复制按钮');
+                break;
+            }
+        }
+        
+        // 方法3: 查找包含"复制链接"文本的元素
+        const allElements = document.querySelectorAll('div, span, button');
+        const linkElements = Array.from(allElements).filter(el => 
+            el.textContent.trim() === '复制链接' && el.offsetHeight > 0
+        );
+        if (linkElements.length > 0) {
+            log(`找到 ${linkElements.length} 个包含"复制链接"文本的元素`);
+            copyBtn = linkElements[linkElements.length - 1].closest('.simple-button, button, div[class*="button"]');
+            if (copyBtn) {
+                log('通过文本找到复制按钮');
+                break;
+            }
+        }
+        
+        // 方法4: 查找包含Link SVG的任何元素
+        const linkSvgs = document.querySelectorAll('svg[name="Link"]');
+        if (linkSvgs.length > 0) {
+            log(`找到 ${linkSvgs.length} 个 Link SVG`);
+            copyBtn = linkSvgs[0].closest('div[role="button"], button, .simple-button');
+            if (copyBtn) {
+                log('通过Link SVG找到复制按钮');
+                break;
+            }
+        }
+        
         await sleep(500);
     }
 
-    if (!copyBtn) throw new Error('找不到"复制链接"按钮');
+    if (!copyBtn) {
+        log('❌ 未找到复制链接按钮，打印页面结构...');
+        // 打印可能的按钮元素帮助调试
+        const allVisibleButtons = Array.from(document.querySelectorAll('button, div[role="button"], .simple-button'))
+            .filter(el => el.offsetHeight > 0);
+        log(`页面可见按钮数量: ${allVisibleButtons.length}`);
+        allVisibleButtons.slice(0, 5).forEach((btn, idx) => {
+            log(`按钮${idx}: "${btn.textContent.trim().substring(0, 20)}" class="${btn.className.substring(0, 50)}"`);
+        });
+        throw new Error('找不到"复制链接"按钮');
+    }
+
+    log(`找到复制按钮: class="${copyBtn.className.substring(0, 50)}", 文本="${copyBtn.textContent.trim().substring(0, 20)}"`);
 
     // 2. 模拟点击仪式（确保触发 Kimi 的逻辑）
     const mouseOpts = { bubbles: true, cancelable: true, view: window };
     copyBtn.dispatchEvent(new MouseEvent('mousedown', mouseOpts));
     copyBtn.dispatchEvent(new MouseEvent('mouseup', mouseOpts));
     copyBtn.click();
-    log('已点击复制按钮，开始直接读取粘贴板...');
+    log('已点击复制按钮，开始轮询剪贴板...');
 
-    // 3. 循环轮询粘贴板内容
+    // 3. 轮询剪贴板拦截捕获结果（优先）+ navigator.clipboard.readText（备选）
+    _clipboardCapture = null; // 重置
     for (let j = 0; j < 40; j++) {
         await sleep(300);
+        // 优先：通过拦截捕获
+        if (_clipboardCapture && _clipboardCapture.includes('http')) {
+            log(`✓ 第 ${j + 1} 次拦截捕获成功，链接长度: ${_clipboardCapture.length}`);
+            const matched = _clipboardCapture.match(/https?:\/\/[^\s]+/) || [_clipboardCapture];
+            return matched[0];
+        }
+        // 备选：直接读取剪贴板（需要权限，可能失败）
         try {
-            // 直接尝试读取系统粘贴板
             const t = await navigator.clipboard.readText();
             if (t && t.includes('http')) {
-                log('✓ 成功直接读到链接');
+                log(`✓ 第 ${j + 1} 次直接读取成功，链接长度: ${t.length}`);
                 const matched = t.match(/https?:\/\/[^\s]+/) || [t];
                 return matched[0];
             }
         } catch (e) {
-            // 忽略读取尝试中的错误
+            // 剪贴板读取权限被拒绝，忽略（依赖拦截方式）
         }
     }
 
-    return '(获取分享链接未能在规定时间完成，请检查是否点击了允许剪贴板权限)';
+    throw new Error('获取分享链接超时，请检查分享功能是否正常');
 }
 
 // ============================================================
@@ -355,8 +469,8 @@ async function waitForEl(selector, timeout = 10000) {
     throw new Error(`等待超时: ${selector}`);
 }
 
-function log(msg) { 
-    console.log('[GEO Kimi]', msg); 
+function log(msg) {
+    console.log('[GEO Kimi]', msg);
     chrome.runtime.sendMessage({ type: 'GEO_LOG', msg: `[Kimi] ${msg}` }).catch(() => {});
 }
 function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }

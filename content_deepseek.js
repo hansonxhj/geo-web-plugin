@@ -61,6 +61,10 @@ async function runFlow(question) {
     log('Step 10: 点击[创建并复制]获取链接...');
     const shareLink = await clickCopyLink();
 
+    if (!shareLink) {
+        throw new Error('获取分享链接失败，请检查分享功能是否正常');
+    }
+
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     return { success: true, reply: reply || '(获取失败)', link: shareLink };
 }
@@ -198,7 +202,7 @@ async function clickCopyLink() {
             // 忽略读取错误
         }
     }
-    return '(获取分享链接未能在规定时间完成)';
+    throw new Error('获取分享链接超时，请检查是否授予了剪贴板读取权限');
 }
 
 // ============================================================

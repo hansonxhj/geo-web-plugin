@@ -262,13 +262,12 @@ document.addEventListener('DOMContentLoaded', () => {
       setProgress(p.label, p.current, p.total, p.currentItem);
     }
 
-    // 恢复日志（最后 20 条）
+    // 恢复日志（全部）
     if (Array.isArray(data.geoLog) && data.geoLog.length > 0) {
-      const recent = data.geoLog.slice(-20);
       const body = document.getElementById('logBody');
       const logSection = document.getElementById('logSection');
       logSection.style.display = 'block';
-      recent.forEach(entry => {
+      data.geoLog.forEach(entry => {
         const line = document.createElement('div');
         line.className = 'log-line';
         line.innerHTML = `<span class="log-time">${entry.time}</span><span class="log-msg ${entry.level}">${entry.msg}</span>`;

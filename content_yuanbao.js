@@ -63,7 +63,10 @@ async function runFlow(question) {
     const shareLink = await getShareLink();
     log(`链接: ${shareLink}`);
 
-    return { success: true, reply: reply || '(获取失败)', link: shareLink || window.location.href };
+    if (!shareLink) {
+        throw new Error('获取分享链接失败，请检查分享功能是否正常');
+    }
+    return { success: true, reply: reply || '(获取失败)', link: shareLink };
 }
 
 async function fillInput(text) {
@@ -229,11 +232,11 @@ async function getShareLink() {
             }
         }
 
-        return '(获取分享链接未能在规定时间完成)';
+        throw new Error('获取分享链接超时，请检查是否授予了剪贴板读取权限');
 
     } catch (e) {
         log(`获取链接失败: ${e.message}`);
-        return '(获取分享链接出现错误: ' + e.message + ')';
+        throw new Error('获取分享链接失败: ' + e.message);
     }
 }
 

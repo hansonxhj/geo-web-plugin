@@ -80,7 +80,10 @@ async function runFlow(question) {
 
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
 
-    return { success: true, reply: reply || '(获取失败)', link: shareLink || window.location.href };
+    if (!shareLink) {
+        throw new Error('获取分享链接失败，请检查分享功能是否正常');
+    }
+    return { success: true, reply: reply || '(获取失败)', link: shareLink };
 }
 
 // ============================================================
@@ -241,7 +244,7 @@ async function clickCopyLink() {
         if (textLink) return textLink;
     } catch (_) { }
 
-    return window.location.href;
+    throw new Error('复制链接失败，未能获取到有效的分享链接');
 }
 
 // ============================================================
