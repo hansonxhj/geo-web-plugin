@@ -10,6 +10,9 @@
 console.log('[GEO Doubao] 内容脚本注入');
 
 let _aborted = false; // 中断标志
+let _clipboardCapture = null;
+
+installClipboardBridge();
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (msg.type === 'GEO_ASK') {
@@ -222,9 +225,14 @@ async function clickCopyLink() {
     }
     if (!copyBtn) throw new Error('找不到"复制链接"按钮');
 
+    _clipboardCapture = null;
     let captured = null;
     const orig = navigator.clipboard.writeText.bind(navigator.clipboard);
-    navigator.clipboard.writeText = (t) => { captured = t; return orig(t); };
+    navigator.clipboard.writeText = (t) => {
+        captured = t;
+        _clipboardCapture = t;
+        return orig(t);
+    };
     copyBtn.click();
     await sleep(1000);
     navigator.clipboard.writeText = orig;
@@ -237,6 +245,9 @@ async function clickCopyLink() {
 
     const capturedLink = extractLink(captured);
     if (capturedLink) return capturedLink;
+
+    const bridgedLink = extractLink(_clipboardCapture);
+    if (bridgedLink) return bridgedLink;
 
     try {
         const t = await navigator.clipboard.readText();
@@ -253,6 +264,47 @@ async function clickCopyLink() {
 function byXPath(xpath) {
     try { return document.evaluate(xpath, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue; }
     catch (e) { return null; }
+}
+
+function installClipboardBridge() {
+    window.addEventListener('geo-doubao-clipboard', (event) => {
+        const text = event.detail?.text;
+        if (text && text.includes('http')) {
+            _clipboardCapture = text;
+            log('捕获到页面复制链接: ' + text.substring(0, 80));
+        }
+    });
+
+    const script = document.createElement('script');
+    script.textContent = `
+        (() => {
+            if (window.__geoDoubaoClipboardBridgeInstalled) return;
+            window.__geoDoubaoClipboardBridgeInstalled = true;
+
+            const emit = (text) => {
+                if (!text || !String(text).includes('http')) return;
+                window.dispatchEvent(new CustomEvent('geo-doubao-clipboard', {
+                    detail: { text: String(text) }
+                }));
+            };
+
+            const originalPrompt = window.prompt;
+            window.prompt = function(message, defaultValue) {
+                emit(defaultValue || message);
+                return defaultValue || '';
+            };
+
+            if (navigator.clipboard?.writeText) {
+                const originalWriteText = navigator.clipboard.writeText.bind(navigator.clipboard);
+                navigator.clipboard.writeText = function(text) {
+                    emit(text);
+                    return originalWriteText(text);
+                };
+            }
+        })();
+    `;
+    (document.documentElement || document.head || document.body).appendChild(script);
+    script.remove();
 }
 async function waitForEl(selector, timeout = 10000) {
     const start = Date.now();

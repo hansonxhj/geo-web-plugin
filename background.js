@@ -104,16 +104,25 @@ async function askPlatform(platform, question) {
     const config = getPlatformConfig(platform);
     if (!config) throw new Error(`未知平台: ${platform}`);
 
-    // 查找或创建目标 Tab
-    let tab = await findOrCreateTab(config.url);
+    pushLog(`[${config.modelName}] 新建会话标签页...`, 'info');
+    // 每个问题都打开一个新 Tab，避免复用旧会话导致回复带上历史上下文。
+    let tab = await createFreshTab(config.url);
     if (!tab) throw new Error('无法打开目标页面');
 
-    // 通过内容脚本执行自动化
+    await waitForTabLoaded(tab.id);
+
+    // 通过内容脚本执行自动化。扩展刚更新后，已打开的页面可能还没有注入内容脚本，
+    // 这里会自动注入对应平台脚本并重试一次。
     try {
-        const resp = await chrome.tabs.sendMessage(tab.id, { 
-            type: 'GEO_ASK', 
-            question 
-        });
+        let resp;
+        try {
+            resp = await sendAskMessage(tab.id, platform, question);
+        } catch (e) {
+            pushLog(`[${config.modelName}] 内容脚本未响应，尝试重新注入...`, 'info');
+            await injectContentScript(tab.id, config.script);
+            await sleep(600);
+            resp = await sendAskMessage(tab.id, platform, question);
+        }
         
         if (resp?.success) {
             return { 
@@ -132,27 +141,64 @@ async function askPlatform(platform, question) {
     }
 }
 
-async function findOrCreateTab(url) {
-    const tabs = await chrome.tabs.query({ url: url + '*' });
-    if (tabs.length > 0) {
-        await chrome.tabs.update(tabs[0].id, { active: true });
-        return tabs[0];
-    }
+async function createFreshTab(url) {
     const tab = await chrome.tabs.create({ url, active: true });
     await new Promise(r => setTimeout(r, 2000));
     return tab;
 }
 
+async function sendAskMessage(tabId, platform, question) {
+    return chrome.tabs.sendMessage(tabId, {
+        type: 'GEO_ASK',
+        platform,
+        question
+    });
+}
+
+async function injectContentScript(tabId, scriptFile) {
+    if (!scriptFile) throw new Error('缺少内容脚本配置');
+    await chrome.scripting.executeScript({
+        target: { tabId },
+        files: [scriptFile]
+    });
+}
+
+async function waitForTabLoaded(tabId, timeout = 30000) {
+    const tab = await chrome.tabs.get(tabId);
+    if (tab.status === 'complete') return;
+
+    await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+            chrome.tabs.onUpdated.removeListener(listener);
+            reject(new Error('页面加载超时'));
+        }, timeout);
+
+        function listener(updatedTabId, changeInfo) {
+            if (updatedTabId === tabId && changeInfo.status === 'complete') {
+                clearTimeout(timer);
+                chrome.tabs.onUpdated.removeListener(listener);
+                resolve();
+            }
+        }
+
+        chrome.tabs.onUpdated.addListener(listener);
+    });
+}
+
+function sleep(ms) {
+    return new Promise(resolve => setTimeout(resolve, ms));
+}
+
 // ==================== 平台配置 ====================
 function getPlatformConfig(platform) {
     return {
-        kimi: { url: 'https://www.kimi.com/chat/', modelName: 'Kimi' },
-        doubao: { url: 'https://www.doubao.com/chat/', modelName: '豆包' },
-        yuanbao: { url: 'https://yuanbao.tencent.com/chat/', modelName: '元宝' },
-        qwen: { url: 'https://www.qianwen.com/', modelName: '千问' },
-        deepseek: { url: 'https://chat.deepseek.com/', modelName: 'DeepSeek' },
-        minimax: { url: 'https://agent.minimaxi.com/', modelName: 'MiniMax' },
-        glm: { url: 'https://chatglm.cn/', modelName: '智谱GLM' }
+        kimi: { url: 'https://www.kimi.com/chat/', modelName: 'Kimi', script: 'content_kimi.js' },
+        doubao: { url: 'https://www.doubao.com/chat/', modelName: '豆包', script: 'content_doubao.js' },
+        yuanbao: { url: 'https://yuanbao.tencent.com/chat/', modelName: '元宝', script: 'content_yuanbao.js' },
+        qwen: { url: 'https://www.qianwen.com/', modelName: '千问', script: 'content_qwen.js' },
+        deepseek: { url: 'https://chat.deepseek.com/', modelName: 'DeepSeek', script: 'content_deepseek.js' },
+        minimax: { url: 'https://agent.minimaxi.com/', modelName: 'MiniMax', script: 'content_minimax.js' },
+        glm: { url: 'https://chatglm.cn/', modelName: '智谱GLM', script: 'content_glm.js' }
     }[platform];
 }
 

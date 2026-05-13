@@ -47,10 +47,10 @@ async function runFlow(question) {
     if (_aborted) throw new Error('已中断');
 
     log('Step 5: 等待生成开始 (停止按钮出现)...');
-    const started = await waitForStopButtonAppear(10000);
+    await waitForStopButtonAppear(10000);
 
     log('Step 6: 等待生成完成 (停止按钮消失)...');
-    await waitForStopButtonGone(90000);
+    await waitForStopButtonGone(120000);
     await sleep(1000);
 
     if (_aborted) throw new Error('已中断');
@@ -95,17 +95,17 @@ async function fillInput(text) {
 async function waitForSendButton(timeout = 8000) {
     const start = Date.now();
     while (Date.now() - start < timeout) {
-        const btn = document.getElementById('yuanbao-send-btn');
-        if (btn && !btn.classList.contains('style__send-btn--disabled___mhfdQ')) return true;
+        const info = getSendButtonInfo();
+        if (info.state === 'ready') return true;
         await sleep(300);
     }
     return false;
 }
 
 async function clickSend() {
-    const btn = document.getElementById('yuanbao-send-btn');
-    if (btn && !btn.classList.contains('style__send-btn--disabled___mhfdQ')) {
-        btn.click();
+    const info = getSendButtonInfo();
+    if (info.state === 'ready' && info.btn) {
+        info.btn.click();
         return;
     }
     // 备选
@@ -118,26 +118,69 @@ async function clickSend() {
 async function waitForStopButtonAppear(timeout = 10000) {
     const start = Date.now();
     while (Date.now() - start < timeout) {
-        const btn = document.getElementById('yuanbao-send-btn');
-        // 元宝停止按钮特征是有个 rect (方形)
-        if (btn && btn.querySelector('rect')) return true;
+        const info = getSendButtonInfo();
+        if (info.state === 'generating') {
+            log('✓ 检测到停止状态，生成进行中');
+            return true;
+        }
         await sleep(300);
     }
+    log('⚠ 未检测到停止状态，继续等待发送按钮恢复');
     return false;
 }
 
-async function waitForStopButtonGone(timeout = 90000) {
+async function waitForStopButtonGone(timeout = 120000) {
     const start = Date.now();
     while (Date.now() - start < timeout) {
         if (_aborted) throw new Error('已中断');
-        const btn = document.getElementById('yuanbao-send-btn');
-        const isStopping = btn && btn.querySelector('rect');
-        if (!isStopping) return;
+        const info = getSendButtonInfo();
+        if (info.state !== 'generating') {
+            log(`✓ 停止按钮消失，当前按钮状态: ${info.state}`);
+            return;
+        }
         await sleep(600);
     }
+
+    log('⚠ 等待超时（停止按钮未消失），继续执行...');
+}
+
+function getSendButtonInfo() {
+    const btn = getSendButton();
+    if (!btn) return { btn: null, state: 'missing' };
+    if (btn.querySelector('svg rect')) return { btn, state: 'generating' };
+    if (btn.className.includes('style__send-btn--disabled')) return { btn, state: 'disabled' };
+    if (btn.querySelector('.icon-send, span[class*="icon-send"]')) return { btn, state: 'ready' };
+    return { btn, state: 'unknown' };
+}
+
+function getSendButton() {
+    const byId = document.getElementById('yuanbao-send-btn');
+    if (byId) return byId;
+
+    // 元宝生成中时同一个发送按钮会丢失 id，只保留 style__send-btn___* class。
+    // 先从输入框所在的 composer 容器向上找，避免匹配到分享面板里的按钮。
+    const editor = document.querySelector('.ql-editor');
+    const roots = [];
+    let node = editor;
+    for (let i = 0; node && i < 8; i++) {
+        roots.push(node);
+        node = node.parentElement;
+    }
+
+    for (const root of roots.reverse()) {
+        const btn = root.querySelector('a[class*="style__send-btn"], a[class*="send-btn"]');
+        if (btn) return btn;
+    }
+
+    return Array.from(document.querySelectorAll('a[class*="style__send-btn"], a[class*="send-btn"]'))
+        .find(el => el.offsetParent !== null) || null;
 }
 
 function grabReply() {
+    return getReplyText();
+}
+
+function getReplyText() {
     const contents = document.querySelectorAll('.hyc-common-markdown');
     if (contents.length > 0) {
         return contents[contents.length - 1].innerText?.trim() || '';
@@ -210,6 +253,8 @@ async function getShareLink() {
 
         if (!copyBtn) throw new Error('找不到复制链接的可点击目标 (Logo)');
 
+        await clearClipboardBeforeCopy();
+
         // 模拟更真实的点击序列
         const mouseOpts = { bubbles: true, cancelable: true, view: window };
         copyBtn.dispatchEvent(new MouseEvent('mousedown', mouseOpts));
@@ -221,11 +266,13 @@ async function getShareLink() {
             await sleep(300);
             try {
                 const text = await navigator.clipboard.readText();
+                const link = extractExpectedLink(text);
+                if (link) {
+                    log('✓ 成功直接读到元宝链接');
+                    return link;
+                }
                 if (text && text.includes('http')) {
-                    log('✓ 成功直接读到链接');
-                    // 提取 URL 部分（如果有前缀）
-                    const matched = text.match(/https?:\/\/[^\s]+/) || [text];
-                    return matched[0];
+                    log('忽略非元宝剪贴板链接: ' + text.substring(0, 80));
                 }
             } catch (e) {
                 // 忽略读取错误
@@ -243,6 +290,29 @@ async function getShareLink() {
 function byXPath(xpath) {
     try { return document.evaluate(xpath, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue; }
     catch (e) { return null; }
+}
+
+async function clearClipboardBeforeCopy() {
+    try {
+        await navigator.clipboard.writeText('');
+    } catch (_) { }
+}
+
+function extractExpectedLink(text) {
+    if (!text || !String(text).includes('http')) return null;
+
+    const urls = String(text).match(/https?:\/\/[^\s"'<>，。；、)）\]]+/g) || [];
+    for (const rawUrl of urls) {
+        try {
+            const url = new URL(rawUrl);
+            const host = url.hostname.toLowerCase();
+            if (host === 'yb.tencent.com' || host === 'yuanbao.tencent.com') {
+                return url.href;
+            }
+        } catch (_) { }
+    }
+
+    return null;
 }
 
 async function waitForEl(selector, timeout = 10000) {

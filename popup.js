@@ -4,7 +4,7 @@
 
 let results = [];
 let isRunning = false;
-let logOpen = false;
+let logOpen = true;
 
 // ==================== 问题管理 ====================
 function updateQNumbers() {

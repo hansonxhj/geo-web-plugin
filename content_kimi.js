@@ -17,13 +17,16 @@ console.log('[GEO Kimi] 内容脚本注入 (精简版)');
 let _aborted = false; // 中断标志
 let _clipboardCapture = null; // 剪贴板拦截捕获
 
+installClipboardBridge();
+
 // ==================== 剪贴板拦截 ====================
 // 拦截 navigator.clipboard.writeText，捕获 Kimi 写入的分享链接
 const _origClipboardWrite = navigator.clipboard.writeText.bind(navigator.clipboard);
 navigator.clipboard.writeText = function(text) {
-    if (text && text.startsWith('http')) {
-        _clipboardCapture = text;
-        log('剪贴板拦截捕获: ' + text.substring(0, 60));
+    const link = extractExpectedLink(text);
+    if (link) {
+        _clipboardCapture = link;
+        log('剪贴板拦截捕获: ' + link.substring(0, 80));
     }
     return _origClipboardWrite(text);
 };
@@ -417,6 +420,9 @@ async function clickCopyLink() {
 
     log(`找到复制按钮: class="${copyBtn.className.substring(0, 50)}", 文本="${copyBtn.textContent.trim().substring(0, 20)}"`);
 
+    _clipboardCapture = null;
+    await clearClipboardBeforeCopy();
+
     // 2. 模拟点击仪式（确保触发 Kimi 的逻辑）
     const mouseOpts = { bubbles: true, cancelable: true, view: window };
     copyBtn.dispatchEvent(new MouseEvent('mousedown', mouseOpts));
@@ -425,22 +431,23 @@ async function clickCopyLink() {
     log('已点击复制按钮，开始轮询剪贴板...');
 
     // 3. 轮询剪贴板拦截捕获结果（优先）+ navigator.clipboard.readText（备选）
-    _clipboardCapture = null; // 重置
     for (let j = 0; j < 40; j++) {
         await sleep(300);
         // 优先：通过拦截捕获
-        if (_clipboardCapture && _clipboardCapture.includes('http')) {
+        if (_clipboardCapture) {
             log(`✓ 第 ${j + 1} 次拦截捕获成功，链接长度: ${_clipboardCapture.length}`);
-            const matched = _clipboardCapture.match(/https?:\/\/[^\s]+/) || [_clipboardCapture];
-            return matched[0];
+            return _clipboardCapture;
         }
         // 备选：直接读取剪贴板（需要权限，可能失败）
         try {
             const t = await navigator.clipboard.readText();
+            const link = extractExpectedLink(t);
+            if (link) {
+                log(`✓ 第 ${j + 1} 次直接读取到 Kimi 链接，长度: ${link.length}`);
+                return link;
+            }
             if (t && t.includes('http')) {
-                log(`✓ 第 ${j + 1} 次直接读取成功，链接长度: ${t.length}`);
-                const matched = t.match(/https?:\/\/[^\s]+/) || [t];
-                return matched[0];
+                log(`忽略非 Kimi 剪贴板链接: ${t.substring(0, 80)}`);
             }
         } catch (e) {
             // 剪贴板读取权限被拒绝，忽略（依赖拦截方式）
@@ -457,6 +464,55 @@ function byXPath(xpath) {
     try {
         return document.evaluate(xpath, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue;
     } catch (e) { return null; }
+}
+
+function installClipboardBridge() {
+    window.addEventListener('geo-kimi-clipboard', (event) => {
+        const link = extractExpectedLink(event.detail?.text);
+        if (link) {
+            _clipboardCapture = link;
+            log('页面桥接捕获: ' + link.substring(0, 80));
+        }
+    });
+
+    const script = document.createElement('script');
+    script.textContent = `
+        (() => {
+            if (window.__geoKimiClipboardBridgeInstalled) return;
+            window.__geoKimiClipboardBridgeInstalled = true;
+
+            const emit = (text) => {
+                if (!text || !String(text).includes('http')) return;
+                window.dispatchEvent(new CustomEvent('geo-kimi-clipboard', {
+                    detail: { text: String(text) }
+                }));
+            };
+
+            if (navigator.clipboard?.writeText) {
+                const originalWriteText = navigator.clipboard.writeText.bind(navigator.clipboard);
+                navigator.clipboard.writeText = function(text) {
+                    emit(text);
+                    return originalWriteText(text);
+                };
+            }
+        })();
+    `;
+    (document.documentElement || document.head || document.body).appendChild(script);
+    script.remove();
+}
+
+async function clearClipboardBeforeCopy() {
+    try {
+        await navigator.clipboard.writeText('');
+    } catch (_) { }
+}
+
+function extractExpectedLink(text) {
+    if (!text || !String(text).includes('http')) return null;
+    const matched = String(text).match(/https?:\/\/[^\s]+/);
+    const link = matched ? matched[0] : String(text);
+    if (/^https?:\/\/([^/]+\.)?(kimi\.com|moonshot\.cn)\//i.test(link)) return link;
+    return null;
 }
 
 async function waitForEl(selector, timeout = 10000) {

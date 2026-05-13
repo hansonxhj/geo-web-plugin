@@ -1,18 +1,21 @@
 {
   "manifest_version": 3,
   "name": "GEO 量化统计工具",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "生成引擎优化(GEO)量化统计 - 自动在多个AI平台提问并记录回复",
   "permissions": [
     "activeTab",
     "tabs",
-    "storage"
+    "storage",
+    "scripting",
+    "clipboardRead",
+    "clipboardWrite"
   ],
   "host_permissions": [
-    "*://*.kimi.com/*",
-    "*://*.doubao.com/*",
+    "*://www.kimi.com/chat/*",
+    "*://www.doubao.com/*",
     "*://yuanbao.tencent.com/*",
-    "*://*.qianwen.com/*",
+    "*://www.qianwen.com/*",
     "*://chat.deepseek.com/*",
     "*://agent.minimaxi.com/*",
     "*://chatglm.cn/*"
