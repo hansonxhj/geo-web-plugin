@@ -7,10 +7,13 @@
 // 分享按钮: button.button.white.ant-dropdown-trigger (顶部, 含"分享"文字)
 // 复制链接: /html/body/div[6]/div/ul/li[1] → 下拉菜单第1项(含"分享"文字的 li)
 
-const MINIMAX_SCRIPT_VERSION = '2026-04-18-v4';
+const MINIMAX_SCRIPT_VERSION = '2026-04-18-v6';
 console.log(`[GEO MiniMax] 内容脚本注入 (${MINIMAX_SCRIPT_VERSION})`);
 
 let _aborted = false;
+let _clipboardCapture = null;
+
+installClipboardBridge();
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (msg.type === 'GEO_ASK' && msg.platform === 'minimax') {
@@ -45,11 +48,13 @@ async function runFlow(question) {
     const started = await waitForStopButtonAppear(12000);
 
     log('Step 6: 等待生成完成...');
-    await waitForStopButtonGone(65000, started, baseline);
+    await waitForStopButtonGone(180000, started, baseline);
     await sleep(1000);
 
     log('Step 7: 抓取回复...');
     const reply = await waitForReply(question, 45000, baseline);
+
+    await assertGenerationCompleteBeforeShare();
 
     log('Step 8: 点击分享按钮...');
     await clickShareButton();
@@ -125,7 +130,7 @@ async function clickSend(question) {
             editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true, cancelable: true }));
             log('发送按钮未就绪，已尝试 Enter 兜底发送');
             await sleep(350);
-            const hasStopByEnter = !!document.querySelector('div.bg-icon_default_quaternary svg');
+            const hasStopByEnter = getStopButtonInfo().exists;
             log(`Enter 兜底后状态: hasStop=${hasStopByEnter}`);
             return;
         }
@@ -145,7 +150,7 @@ async function clickSend(question) {
     await sleep(500);
 
     const infoAfter = getSendButtonInfo();
-    const hasStop = !!document.querySelector('div.bg-icon_default_quaternary svg');
+    const hasStop = getStopButtonInfo().exists;
     const afterEditorLen = getEditorTextLength();
     const afterReplyCount = getReplyElements().length;
     log(`已点击发送按钮，点击后状态: ready=${infoAfter.ready}, hasStop=${hasStop}, editorLen ${beforeEditorLen}->${afterEditorLen}, replyCount ${beforeReplyCount}->${afterReplyCount}, class=${infoAfter.className || '(none)'}`);
@@ -159,7 +164,7 @@ async function clickSend(question) {
             editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true, cancelable: true }));
             log('点击后疑似未发出，已尝试 Enter 二次兜底');
             await sleep(500);
-            const afterEnterStop = !!document.querySelector('div.bg-icon_default_quaternary svg');
+            const afterEnterStop = getStopButtonInfo().exists;
             log(`Enter 二次兜底后状态: hasStop=${afterEnterStop}, editorLen=${getEditorTextLength()}`);
         }
     }
@@ -168,7 +173,8 @@ async function clickSend(question) {
 async function waitForStopButtonAppear(timeout = 10000) {
     const start = Date.now();
     while (Date.now() - start < timeout) {
-        if (document.querySelector('div.bg-icon_default_quaternary svg')) {
+        const stopInfo = getStopButtonInfo();
+        if (stopInfo.exists) {
             log(`检测到停止按钮出现，耗时 ${Date.now() - start}ms`);
             return true;
         }
@@ -180,41 +186,68 @@ async function waitForStopButtonAppear(timeout = 10000) {
 
 async function waitForStopButtonGone(timeout = 120000, started = false, baseline = { count: 0, lastText: '' }) {
     const start = Date.now();
-    let hasSeenStop = false;
+    let hasSeenStop = !!started;
+    let clearSamples = 0;
+    let lastStateLogAt = 0;
     while (Date.now() - start < timeout) {
         if (_aborted) throw new Error('已中断');
-        const hasStop = !!document.querySelector('div.bg-icon_default_quaternary svg');
-        if (hasStop) hasSeenStop = true;
+        const stopInfo = getStopButtonInfo();
+        const hasStop = stopInfo.exists;
+        if (hasStop) {
+            hasSeenStop = true;
+            clearSamples = 0;
+        }
 
         const elapsed = Date.now() - start;
-        const sendReady = isSendButtonReady();
-        const currentBaseline = getReplyBaseline();
-        const hasNewReply = currentBaseline.count > (baseline.count || 0)
-            || ((currentBaseline.lastText || '').trim().length > 0
-                && (currentBaseline.lastText || '').trim() !== (baseline.lastText || '').trim());
+        const sendInfo = getSendButtonInfo();
+        const inputButtonSettled = sendInfo.exists;
 
-        // 正常路径：看到过停止按钮，然后停止按钮消失且发送按钮恢复可用
-        if (hasSeenStop && !hasStop && sendReady) {
-            log(`生成完成：曾看到停止按钮，当前发送按钮已恢复（${elapsed}ms）`);
-            return true;
+        // 正常路径：看到过停止按钮，然后连续多轮确认可见停止按钮消失。
+        // MiniMax 回复完成后输入框为空，发送按钮常是禁用态，所以不能要求 ready=true。
+        if (hasSeenStop && !hasStop && inputButtonSettled) {
+            clearSamples += 1;
+            if (clearSamples >= 4) {
+                log(`生成完成：停止按钮已连续消失，输入区按钮已回到稳定状态（${elapsed}ms, ready=${sendInfo.ready}）`);
+                return true;
+            }
+        } else {
+            clearSamples = 0;
         }
 
-        // 回复已增长，说明已开始生成并有可抓取内容，不再卡死等待停止按钮
-        if (hasNewReply && elapsed > 3000) {
-            log(`检测到新回复内容，提前结束等待生成（${elapsed}ms, replyCount=${currentBaseline.count}）`);
-            return true;
+        if (elapsed - lastStateLogAt > 5000) {
+            lastStateLogAt = elapsed;
+            log(`等待生成完成中: hasStop=${hasStop}, stop=${stopInfo.reason}, sendExists=${sendInfo.exists}, sendReady=${sendInfo.ready}, sendClass=${sendInfo.className || '-'}`);
         }
 
-        // 兜底路径：未捕获停止按钮时，拉长等待，避免过早结束
-        if (!hasSeenStop && elapsed > (started ? 10000 : 18000) && sendReady) {
-            log(`生成完成兜底：未捕获停止按钮，但发送按钮恢复可用（${elapsed}ms, started=${started}）`);
-            return true;
+        if (!hasSeenStop && elapsed > 25000) {
+            throw new Error('未可靠检测到 MiniMax 停止按钮出现，已停止分享以避免提前复制链接');
         }
 
         await sleep(800);
     }
-    log('等待生成完成超时，继续后续流程');
-    return false;
+    throw new Error('等待 MiniMax 生成完成超时，已停止分享以避免提前复制链接');
+}
+
+async function assertGenerationCompleteBeforeShare() {
+    let clearSamples = 0;
+    for (let i = 0; i < 8; i++) {
+        const stopInfo = getStopButtonInfo();
+        const sendInfo = getSendButtonInfo();
+        if (stopInfo.exists) {
+            throw new Error(`MiniMax 仍在生成中，停止按钮未消失，已取消获取分享链接: ${stopInfo.reason}`);
+        }
+        if (sendInfo.exists) {
+            clearSamples += 1;
+            if (clearSamples >= 3) {
+                log(`分享前确认：停止按钮已消失，输入区按钮稳定（ready=${sendInfo.ready}）`);
+                return true;
+            }
+        } else {
+            clearSamples = 0;
+        }
+        await sleep(500);
+    }
+    throw new Error('分享前未确认发送按钮恢复可用，已取消获取分享链接');
 }
 
 function extractTextFromElement(el) {
@@ -304,6 +337,35 @@ function isSendButtonReady() {
     return getSendButtonInfo().ready;
 }
 
+function getStopButtonInfo() {
+    const candidates = Array.from(document.querySelectorAll(
+        'div.bg-icon_default_quaternary, button, [role="button"], [data-input-icon="true"]'
+    ));
+
+    for (const el of candidates) {
+        if (!isVisible(el)) continue;
+
+        const text = (el.textContent || '').trim();
+        const className = String(el.className || '');
+        const hasStopClass = className.includes('bg-icon_default_quaternary');
+        const hasSquareSvg = Array.from(el.querySelectorAll('svg path')).some(path => {
+            const d = path.getAttribute('d') || '';
+            return d.startsWith('M0 3C0 1.34315') || d.includes('H9C10.6569') || d.includes('V9C10.6569');
+        });
+        const saysStop = text.includes('停止') || (el.getAttribute('aria-label') || '').includes('停止');
+
+        if (hasStopClass || hasSquareSvg || saysStop) {
+            return {
+                exists: true,
+                el,
+                reason: `class=${hasStopClass}, squareSvg=${hasSquareSvg}, text=${text || '-'}`
+            };
+        }
+    }
+
+    return { exists: false, el: null, reason: 'not-found' };
+}
+
 function getSendButtonInfo() {
     const btn = document.getElementById('input-send-icon');
     if (!btn) {
@@ -348,37 +410,126 @@ async function clickShareButton() {
 }
 
 async function clickCopyLink() {
-    // MiniMax 的下拉菜单通常在 body 直接子级的 div 中
+    // MiniMax 的下拉菜单通常在 body 直接子级的 div 中：
+    // li.ant-dropdown-menu-item[role="menuitem"] -> .matrix-menu-item -> "分享"
     let copyItem = null;
     for (let w = 0; w < 10; w++) {
-        const items = Array.from(document.querySelectorAll('li, div[role="menuitem"]'));
-        copyItem = items.find(el => el.textContent.includes('分享') && el.offsetHeight > 0);
+        const items = Array.from(document.querySelectorAll(
+            'li.ant-dropdown-menu-item[role="menuitem"], li[role="menuitem"], div[role="menuitem"]'
+        )).filter(isVisible);
+
+        copyItem = items.find(el =>
+            el.getAttribute('aria-disabled') !== 'true' &&
+            el.textContent.includes('分享') &&
+            (el.querySelector('.matrix-menu-item') || el.querySelector('svg'))
+        );
         if (copyItem) break;
         await sleep(400);
     }
     if (!copyItem) throw new Error('找不到复制链接菜单项');
+
+    _clipboardCapture = null;
+    await clearClipboardBeforeCopy();
     
     // 模拟点击
     const mouseOpts = { bubbles: true, cancelable: true, view: window };
-    copyItem.dispatchEvent(new MouseEvent('mousedown', mouseOpts));
-    copyItem.dispatchEvent(new MouseEvent('mouseup', mouseOpts));
-    copyItem.click();
+    const clickTarget = copyItem.querySelector('.matrix-menu-item') || copyItem;
+    clickTarget.dispatchEvent(new MouseEvent('mousedown', mouseOpts));
+    clickTarget.dispatchEvent(new MouseEvent('mouseup', mouseOpts));
+    clickTarget.click();
+    if (clickTarget !== copyItem) copyItem.click();
     log('已点击复制链接，开始读取剪贴板...');
 
     // 轮询剪贴板
     for (let i = 0; i < 30; i++) {
         await sleep(400);
+        if (_clipboardCapture) {
+            log('✓ 捕获到 MiniMax prompt/剪贴板链接');
+            return _clipboardCapture;
+        }
         try {
             const text = await navigator.clipboard.readText();
+            const link = extractExpectedLink(text);
+            if (link) {
+                log('✓ 成功直接读到 MiniMax 链接');
+                return link;
+            }
             if (text && text.includes('http')) {
-                const matched = text.match(/https?:\/\/[^\s]+/);
-                return matched ? matched[0] : text;
+                log('忽略非 MiniMax 剪贴板链接: ' + text.substring(0, 80));
             }
         } catch (e) {
             // 忽略权限错误
         }
     }
     throw new Error('获取分享链接超时，请检查是否授予了剪贴板读取权限');
+}
+
+function installClipboardBridge() {
+    window.addEventListener('geo-minimax-clipboard', (event) => {
+        const link = extractExpectedLink(event.detail?.text);
+        if (link) {
+            _clipboardCapture = link;
+            log('页面桥接捕获: ' + link.substring(0, 80));
+        }
+    });
+
+    const script = document.createElement('script');
+    script.textContent = `
+        (() => {
+            if (window.__geoMiniMaxClipboardBridgeInstalled) return;
+            window.__geoMiniMaxClipboardBridgeInstalled = true;
+
+            const emit = (text) => {
+                if (!text || !String(text).includes('http')) return;
+                window.dispatchEvent(new CustomEvent('geo-minimax-clipboard', {
+                    detail: { text: String(text) }
+                }));
+            };
+
+            const originalPrompt = window.prompt;
+            window.prompt = function(message, defaultValue) {
+                emit(defaultValue || message);
+                return defaultValue || '';
+            };
+
+            if (navigator.clipboard?.writeText) {
+                const originalWriteText = navigator.clipboard.writeText.bind(navigator.clipboard);
+                navigator.clipboard.writeText = function(text) {
+                    emit(text);
+                    return originalWriteText(text);
+                };
+            }
+        })();
+    `;
+    (document.documentElement || document.head || document.body).appendChild(script);
+    script.remove();
+}
+
+async function clearClipboardBeforeCopy() {
+    try {
+        await navigator.clipboard.writeText('');
+    } catch (_) { }
+}
+
+function extractExpectedLink(text) {
+    if (!text || !String(text).includes('http')) return null;
+
+    const urls = String(text).match(/https?:\/\/[^\s"'<>，。；、)）\]]+/g) || [];
+    for (const rawUrl of urls) {
+        try {
+            const url = new URL(rawUrl);
+            if (url.hostname.toLowerCase() === 'agent.minimaxi.com' && url.pathname.startsWith('/share/')) {
+                return url.href;
+            }
+        } catch (_) { }
+    }
+
+    return null;
+}
+
+function isVisible(el) {
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0 && el.offsetParent !== null;
 }
 
 async function waitForEl(selector, timeout = 10000) {

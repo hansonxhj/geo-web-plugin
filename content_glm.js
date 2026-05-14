@@ -9,12 +9,17 @@
 
 console.log('[GEO GLM] 内容脚本注入');
 
+const GLM_SCRIPT_VERSION = '2026-05-14-v4';
 
 let _aborted = false;
+let _clipboardCapture = null;
+
+installClipboardBridge();
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (msg.type === 'GEO_ASK' && msg.platform === 'glm') {
         _aborted = false;
+        log(`脚本版本: ${GLM_SCRIPT_VERSION}`);
         runFlow(msg.question).then(sendResponse).catch(e => sendResponse({ success: false, error: e.message }));
         return true;
     }
@@ -34,6 +39,9 @@ async function runFlow(question) {
     log('Step 3: 等待发送按钮可用...');
     await waitForSendButton(8000);
 
+    const baseline = getReplyBaseline();
+    log(`发送前回复块数量: ${baseline.count}, 基线文本长度: ${baseline.lastText.length}`);
+
     log('Step 4: 点击发送...');
     await clickSend();
 
@@ -45,7 +53,7 @@ async function runFlow(question) {
     await sleep(1000);
 
     log('Step 7: 抓取回复...');
-    const reply = grabReply();
+    const reply = await waitForReply(question, 45000, baseline);
 
     log('Step 8: 点击分享按钮获取链接...');
     const shareLink = await clickShare();
@@ -64,59 +72,97 @@ async function fillInput(text) {
         || document.querySelector('textarea.scroll-display-none')
         || document.querySelector('textarea');
     if (!el) throw new Error('找不到输入框');
+
     el.focus();
+    el.click();
+
     const nativeSetter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
-    nativeSetter ? nativeSetter.call(el, text) : (el.value = text);
+    nativeSetter ? nativeSetter.call(el, '') : (el.value = '');
+    el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'deleteContentBackward' }));
+    await sleep(100);
+
+    try {
+        const dt = new DataTransfer();
+        dt.setData('text/plain', text);
+        el.dispatchEvent(new ClipboardEvent('paste', {
+            clipboardData: dt,
+            bubbles: true,
+            cancelable: true
+        }));
+    } catch (_) { }
+
+    if ((el.value || '').trim() !== text.trim()) {
+        nativeSetter ? nativeSetter.call(el, text) : (el.value = text);
+    }
+
+    el.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, data: text, inputType: 'insertText' }));
     el.dispatchEvent(new InputEvent('input', { bubbles: true, data: text, inputType: 'insertText' }));
     el.dispatchEvent(new Event('change', { bubbles: true }));
+    el.dispatchEvent(new KeyboardEvent('keyup', { key: text.slice(-1) || 'Process', bubbles: true, cancelable: true }));
+    log(`输入完成，textarea 文本长度: ${(el.value || '').trim().length}`);
 }
 
 async function waitForSendButton(timeout = 8000) {
     const start = Date.now();
     while (Date.now() - start < timeout) {
-        // 可用状态: enter-icon-container 不含 "empty"，且内部有 img
-        const container = document.querySelector('.enter-icon-container:not(.empty)');
-        if (container && container.offsetHeight > 0) return true;
+        const info = getSendButtonInfo();
+        if (info.ready) {
+            log(`发送按钮可用，耗时 ${Date.now() - start}ms，state=${info.reason}`);
+            return true;
+        }
         await sleep(300);
     }
-    return false;
+    const info = getSendButtonInfo();
+    throw new Error(`发送按钮未变为可用状态: ${info.reason}`);
 }
 
 async function clickSend() {
     log('开始寻找发送按钮...');
 
-    let img = null;
+    let target = null;
 
-    // 方式1: 找到可用的容器，然后点内部的 img.enter_icon
-    try {
-        const container = document.querySelector('#search-input-box .enter-icon-container:not(.empty)')
-                       || document.querySelector('.enter-icon-container:not(.empty)');
-        if (container) {
-            img = container.querySelector('img.enter_icon') || container;
-            log('Selector 找到容器，目标: ' + (img.tagName));
-        }
-    } catch(e) {
-        log('Selector 出错: ' + e.message);
+    const info = getSendButtonInfo();
+    if (info.ready && info.btn) {
+        target = info.btn;
+        log('Selector 找到可发送容器: ' + info.reason);
     }
 
-    // 方式2: XPath 找到容器，取内部 img
-    if (!img) {
+    // XPath 兜底
+    if (!target) {
         try {
             const container = byXPath('//*[@id="search-input-box"]/div/div[2]/div[2]/div[2]/div');
-            if (container && !container.className.includes('empty')) {
-                img = container.querySelector('img.enter_icon') || container;
-                log('XPath 找到容器，目标: ' + (img.tagName));
+            if (container && getSendButtonInfo(container).ready) {
+                target = container;
+                log('XPath 找到可发送容器');
             }
         } catch(e) {
             log('XPath 出错: ' + e.message);
         }
     }
 
-    if (img) {
-        log('点击目标: w=' + img.offsetWidth + ' h=' + img.offsetHeight);
-        img.click();
-        log('已点击 img.enter_icon');
-        return;
+    if (target) {
+        log('点击发送目标: w=' + target.offsetWidth + ' h=' + target.offsetHeight);
+        clickLikeUser(target);
+        await sleep(600);
+
+        let stopInfo = getStopButtonInfo();
+        let textareaLen = getTextareaValue().length;
+        if (!stopInfo.exists && textareaLen > 0) {
+            const img = target.querySelector('img.enter_icon');
+            if (img) {
+                log('容器点击后未确认发送，尝试点击内部 img.enter_icon');
+                clickLikeUser(img);
+                await sleep(600);
+            }
+        }
+
+        stopInfo = getStopButtonInfo();
+        textareaLen = getTextareaValue().length;
+        log(`点击发送后状态: hasStop=${stopInfo.exists}, textareaLen=${textareaLen}, stop=${stopInfo.reason}`);
+        if (stopInfo.exists || textareaLen === 0) {
+            log('已点击发送按钮');
+            return;
+        }
     }
 
     // 方式3: Enter 键兜底
@@ -125,9 +171,15 @@ async function clickSend() {
         const ta = document.querySelector('textarea');
         if (ta) {
             ta.focus();
-            ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true }));
+            ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+            ta.dispatchEvent(new KeyboardEvent('keypress', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+            ta.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+            await sleep(800);
+            if (getStopButtonInfo().exists || getTextareaValue().length === 0) {
+                log('已派发 Enter 键并确认发送');
+                return;
+            }
             log('已派发 Enter 键');
-            return;
         }
     } catch(e) {
         log('Enter 键出错: ' + e.message);
@@ -137,22 +189,22 @@ async function clickSend() {
 }
 
 function isStopButton(el) {
-    // 停止状态: enter-icon-container 的 img src 含停止方块图标 (PHN...cmVjd=)
+    // 停止状态: enter-icon-container 的 img src 内有白色方块 rect x=10/y=10/w=12/h=12
     if (!el) return false;
     const img = el.querySelector('img.enter_icon');
-    const src = img?.src || '';
-    // 停止图案 base64 特征（方块 rect）: 含特定标记
-    return src.includes('cmVjd') || src.includes('PHN2ZyB3aWR0aD0iMzIi') || el.className.includes('empty') === false && src.length > 100;
+    const svg = decodeDataSvg(img?.src || '');
+    return svg.includes('<rect x="10" y="10" width="12" height="12"')
+        || svg.includes('<rect x="10" y="10" w')
+        || (img?.src || '').includes('PHJlY3QgeD0iMTAiIHk9IjEwIiB3aWR0aD0iMTIi');
 }
 
 async function waitForStopButtonAppear(timeout = 10000) {
     const start = Date.now();
     while (Date.now() - start < timeout) {
-        // 发送中时 enter-icon-container 但 src 变为停止图标
-        const containers = document.querySelectorAll('.enter-icon-container');
-        for (const c of containers) {
-            const img = c.querySelector('img.enter_icon');
-            if (img && img.src.includes('cmVjd')) { log('✓ 停止按钮出现'); return true; }
+        const stopInfo = getStopButtonInfo();
+        if (stopInfo.exists) {
+            log('✓ 停止按钮出现: ' + stopInfo.reason);
+            return true;
         }
         await sleep(300);
     }
@@ -161,19 +213,22 @@ async function waitForStopButtonAppear(timeout = 10000) {
 
 async function waitForStopButtonGone(timeout = 120000) {
     const start = Date.now();
+    let clearSamples = 0;
     while (Date.now() - start < timeout) {
         if (_aborted) throw new Error('已中断');
-        // 生成完成时，按钮恢复为普通发送/禁止状态（不含 cmVjd 停止图标）
-        const containers = document.querySelectorAll('.enter-icon-container');
-        let hasStop = false;
-        for (const c of containers) {
-            const img = c.querySelector('img.enter_icon');
-            if (img && img.src.includes('cmVjd')) { hasStop = true; break; }
+        const stopInfo = getStopButtonInfo();
+        if (!stopInfo.exists && Date.now() - start > 3000) {
+            clearSamples += 1;
+            if (clearSamples >= 3) {
+                log('✓ 生成完成');
+                return;
+            }
+        } else {
+            clearSamples = 0;
         }
-        if (!hasStop && Date.now() - start > 3000) { log('✓ 生成完成'); return; }
         await sleep(600);
     }
-    log('⚠ 等待超时，继续执行');
+    throw new Error('等待 GLM 生成完成超时，已停止分享以避免提前复制链接');
 }
 
 function grabReply() {
@@ -185,39 +240,95 @@ function grabReply() {
     return '';
 }
 
+function getReplyBaseline() {
+    const els = Array.from(document.querySelectorAll('.answer-content-wrap .markdown-body, .answer-content-wrap'));
+    let lastText = '';
+    for (let i = els.length - 1; i >= 0; i--) {
+        const text = els[i].innerText?.trim() || '';
+        if (text) {
+            lastText = text;
+            break;
+        }
+    }
+    return { count: els.length, lastText };
+}
+
+async function waitForReply(question, timeout = 30000, baseline = { count: 0, lastText: '' }) {
+    const start = Date.now();
+    const normalizedQuestion = (question || '').trim();
+    const normalizedBaselineText = (baseline.lastText || '').trim();
+    let lastText = '';
+    let lastProgressLogAt = 0;
+
+    while (Date.now() - start < timeout) {
+        if (_aborted) throw new Error('已中断');
+        const current = getReplyBaseline();
+        const text = grabReply();
+        const normalizedText = (text || '').trim();
+        const isEcho = normalizedQuestion && normalizedText === normalizedQuestion;
+        const isOld = normalizedBaselineText
+            && normalizedText === normalizedBaselineText
+            && current.count <= (baseline.count || 0);
+
+        if (normalizedText && !isEcho && !isOld && current.count >= (baseline.count || 0)) {
+            log(`已抓取回复，长度=${normalizedText.length}, replyCount=${current.count}`);
+            return normalizedText;
+        }
+
+        if (normalizedText) lastText = normalizedText;
+        if (Date.now() - lastProgressLogAt > 3000) {
+            lastProgressLogAt = Date.now();
+            log(`等待回复中... 候选长度=${normalizedText.length || 0}, 回复块=${current.count}`);
+        }
+        await sleep(600);
+    }
+
+    if (lastText && lastText !== normalizedQuestion && lastText !== normalizedBaselineText) {
+        log(`回复抓取超时，返回最后候选，长度=${lastText.length}`);
+        return lastText;
+    }
+
+    log('回复抓取超时，未获取到有效新文本');
+    return '';
+}
+
 async function clickShare() {
     // GLM 分享按钮点击后直接复制链接到剪贴板
     const divOld = document.getElementById('geo-share-link-div');
     if (divOld) divOld.innerText = '';
 
-    let shareBtn = document.querySelector('.agent-share .share-icon-box')
-        || document.querySelector('.agent-share');
-
-    if (!shareBtn) {
-        shareBtn = Array.from(document.querySelectorAll('div')).find(d =>
-            d.className?.includes('agent-share')
-        );
-    }
+    const shareBtn = await findShareButton();
 
     if (!shareBtn) throw new Error('找不到分享按钮');
 
-    // 模拟更真实的点击序列
-    const mouseOpts = { bubbles: true, cancelable: true, view: window };
-    shareBtn.dispatchEvent(new MouseEvent('mousedown', mouseOpts));
-    shareBtn.dispatchEvent(new MouseEvent('mouseup', mouseOpts));
-    shareBtn.click();
+    _clipboardCapture = null;
+    await clearClipboardBeforeCopy();
+
+    log(`准备点击分享按钮: ${describeElement(shareBtn)}`);
+    const linkFromClick = await clickShareAndWaitForLink(shareBtn);
+    if (linkFromClick) return linkFromClick;
     log('已点击分享按钮，开始直接读取粘贴板...');
 
     // 等待链接被写入剪贴板
     for (let i = 0; i < 40; i++) {
         await sleep(300);
+        if (_clipboardCapture) {
+            log('✓ 捕获到 GLM prompt/剪贴板链接');
+            return _clipboardCapture;
+        }
+        const domLink = extractExpectedLinkFromDom();
+        if (domLink) {
+            log('✓ 从页面 DOM 读到 GLM 链接');
+            return domLink;
+        }
         try {
             const text = await navigator.clipboard.readText();
-            if (text && text.includes('http')) {
-                log('✓ 成功直接读到链接');
-                const matched = text.match(/https?:\/\/[^\s]+/) || [text];
-                return matched[0];
+            const link = extractExpectedLink(text);
+            if (link) {
+                log('✓ 成功直接读到 GLM 链接');
+                return link;
             }
+            logIgnoredClipboardLink(text);
         } catch (e) {
             // 忽略读取错误
         }
@@ -227,6 +338,351 @@ async function clickShare() {
 }
 
 // ============================================================
+async function clickShareAndWaitForLink(shareBtn) {
+    const targets = uniqueElements([
+        shareBtn,
+        shareBtn.querySelector?.('.share-icon-box'),
+        shareBtn.closest?.('.agent-share'),
+        shareBtn.closest?.('.agent-share-container'),
+        shareBtn.parentElement,
+        shareBtn.querySelector?.('.share-icon')
+    ]).filter(Boolean);
+
+    for (const target of targets) {
+        log(`尝试点击分享目标: ${describeElement(target)}`);
+        clickLikeUser(target);
+
+        const link = await waitForShareLinkAfterClick(1800);
+        if (link) return link;
+
+        const popupLink = await clickSharePopupActions();
+        if (popupLink) return popupLink;
+    }
+
+    return null;
+}
+
+async function waitForShareLinkAfterClick(timeout = 2000) {
+    const start = Date.now();
+    while (Date.now() - start < timeout) {
+        await sleep(200);
+        if (_clipboardCapture) {
+            log('✓ 捕获到 GLM prompt/剪贴板链接');
+            return _clipboardCapture;
+        }
+
+        const domLink = extractExpectedLinkFromDom();
+        if (domLink) {
+            log('✓ 从页面 DOM 读到 GLM 链接');
+            return domLink;
+        }
+
+        try {
+            const text = await navigator.clipboard.readText();
+            const link = extractExpectedLink(text);
+            if (link) {
+                log('✓ 成功直接读到 GLM 链接');
+                return link;
+            }
+            logIgnoredClipboardLink(text);
+        } catch (_) { }
+    }
+    return null;
+}
+
+async function clickSharePopupActions() {
+    const popup = findVisibleSharePopup();
+    if (!popup) {
+        log('未发现可见分享弹层');
+        return null;
+    }
+
+    log(`发现分享弹层: ${describeElement(popup)}`);
+    const directLink = extractExpectedLink(popup.innerText || '');
+    if (directLink) {
+        log('✓ 从分享弹层文本读到 GLM 链接');
+        return directLink;
+    }
+
+    const actionCandidates = Array.from(popup.querySelectorAll('button, .button, [role="button"], div, span, a'))
+        .filter(el => isVisible(el))
+        .filter(el => {
+            const text = (el.textContent || '').trim();
+            const className = String(el.className || '');
+            return text.includes('复制')
+                || text.includes('分享')
+                || text.includes('链接')
+                || className.includes('copy')
+                || className.includes('share');
+        });
+
+    for (const action of actionCandidates.slice(0, 8)) {
+        log(`尝试点击分享弹层动作: ${describeElement(action)}`);
+        clickLikeUser(action);
+        const link = await waitForShareLinkAfterClick(1500);
+        if (link) return link;
+    }
+
+    return null;
+}
+
+function findVisibleSharePopup() {
+    const popups = Array.from(document.querySelectorAll(
+        '.share-popper, .el-popover, .el-popper, [role="tooltip"], [class*="popover"], [class*="popper"]'
+    )).filter(isVisible);
+
+    return popups.find(el => {
+        const text = (el.textContent || '').trim();
+        const className = String(el.className || '');
+        return className.includes('share')
+            || text.includes('分享')
+            || text.includes('复制')
+            || text.includes('链接')
+            || text.includes('二维码');
+    }) || null;
+}
+
+function extractExpectedLinkFromDom() {
+    const attrs = [];
+    for (const el of document.querySelectorAll('a[href], input[value], textarea, [data-clipboard-text], [data-url]')) {
+        attrs.push(
+            el.getAttribute('href'),
+            el.getAttribute('value'),
+            el.value,
+            el.getAttribute('data-clipboard-text'),
+            el.getAttribute('data-url')
+        );
+    }
+    attrs.push(document.body?.innerText || '');
+    return extractExpectedLink(attrs.filter(Boolean).join('\n'));
+}
+
+function logIgnoredClipboardLink(text) {
+    if (text && String(text).includes('http')) {
+        log('忽略非 GLM 剪贴板链接: ' + String(text).substring(0, 80));
+    }
+}
+
+async function findShareButton() {
+    const isShareEl = (el) => {
+        if (!el || !isVisible(el)) return false;
+        const className = String(el.className || '');
+        return className.includes('agent-share')
+            || className.includes('share-icon-box')
+            || !!el.querySelector?.('.share-icon, .share-icon-box');
+    };
+
+    const answerRows = Array.from(document.querySelectorAll('[id^="row-answer-"], .answer-content-wrap'))
+        .filter(isVisible);
+    for (let i = answerRows.length - 1; i >= 0; i--) {
+        const row = answerRows[i].closest('[id^="row-answer-"]') || answerRows[i].parentElement?.parentElement?.parentElement || answerRows[i];
+        if (!row) continue;
+        try {
+            row.scrollIntoView({ block: 'center', inline: 'center' });
+        } catch (_) { }
+        row.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
+        row.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+        await sleep(250);
+
+        const scoped = Array.from(row.querySelectorAll('.agent-share .share-icon-box, .agent-share, .share-icon-box, [class*="share"]'))
+            .find(isShareEl);
+        if (scoped) return scoped.closest('.agent-share') || scoped;
+    }
+
+    const all = Array.from(document.querySelectorAll('.agent-share .share-icon-box, .agent-share, .share-icon-box, [class*="share"]'))
+        .filter(isShareEl);
+    return all[all.length - 1] || null;
+}
+
+function installClipboardBridge() {
+    window.addEventListener('geo-glm-clipboard', (event) => {
+        const link = extractExpectedLink(event.detail?.text);
+        if (link) {
+            _clipboardCapture = link;
+            log('页面桥接捕获: ' + link.substring(0, 80));
+        }
+    });
+
+    const script = document.createElement('script');
+    script.textContent = `
+        (() => {
+            if (window.__geoGlmClipboardBridgeInstalled) return;
+            window.__geoGlmClipboardBridgeInstalled = true;
+
+            const emit = (text) => {
+                if (!text || !String(text).includes('http')) return;
+                window.dispatchEvent(new CustomEvent('geo-glm-clipboard', {
+                    detail: { text: String(text) }
+                }));
+            };
+
+            const originalPrompt = window.prompt;
+            window.prompt = function(message, defaultValue) {
+                emit(defaultValue || message);
+                return defaultValue || '';
+            };
+
+            if (navigator.clipboard?.writeText) {
+                const originalWriteText = navigator.clipboard.writeText.bind(navigator.clipboard);
+                navigator.clipboard.writeText = function(text) {
+                    emit(text);
+                    return originalWriteText(text);
+                };
+            }
+
+            document.addEventListener('copy', (event) => {
+                const data = event.clipboardData;
+                const text = data && (data.getData('text/plain') || data.getData('text'));
+                emit(text || window.getSelection()?.toString());
+            }, true);
+
+            const originalExecCommand = document.execCommand?.bind(document);
+            if (originalExecCommand) {
+                document.execCommand = function(commandId, showUI, value) {
+                    const result = originalExecCommand(commandId, showUI, value);
+                    if (String(commandId || '').toLowerCase() === 'copy') {
+                        emit(window.getSelection()?.toString());
+                    }
+                    return result;
+                };
+            }
+        })();
+    `;
+    (document.documentElement || document.head || document.body).appendChild(script);
+    script.remove();
+}
+
+async function clearClipboardBeforeCopy() {
+    try {
+        await navigator.clipboard.writeText('');
+    } catch (_) { }
+}
+
+function extractExpectedLink(text) {
+    if (!text || !String(text).includes('http')) return null;
+
+    const urls = String(text).match(/https?:\/\/[^\s"'<>，。；、)）\]]+/g) || [];
+    for (const rawUrl of urls) {
+        try {
+            const url = new URL(rawUrl);
+            const host = url.hostname.toLowerCase();
+            if ((host === 'chatglm.cn' || host.endsWith('.chatglm.cn')) && url.pathname.startsWith('/share/')) {
+                return url.href;
+            }
+        } catch (_) { }
+    }
+
+    return null;
+}
+
+function getSendButtonInfo(specificBtn = null) {
+    const candidates = specificBtn
+        ? [specificBtn]
+        : Array.from(document.querySelectorAll('#search-input-box .enter-icon-container, .enter-icon-container'));
+
+    let firstExisting = null;
+    for (const btn of candidates) {
+        if (!isVisible(btn)) continue;
+        const className = String(btn.className || '');
+        const hasImg = !!btn.querySelector('img.enter_icon');
+        const isEmpty = className.split(/\s+/).includes('empty');
+        const isStop = isStopButton(btn);
+        if (hasImg) {
+            const info = {
+                exists: true,
+                ready: !isEmpty && !isStop,
+                btn,
+                className,
+                reason: `empty=${isEmpty}, stop=${isStop}, class=${className || '-'}`
+            };
+            if (info.ready || specificBtn) return info;
+            if (!firstExisting) firstExisting = info;
+        }
+    }
+
+    return firstExisting || { exists: false, ready: false, btn: null, className: '', reason: 'not-found' };
+}
+
+function getStopButtonInfo() {
+    const containers = Array.from(document.querySelectorAll('#search-input-box .enter-icon-container, .enter-icon-container'));
+    for (const c of containers) {
+        if (!isVisible(c)) continue;
+        if (isStopButton(c)) {
+            return {
+                exists: true,
+                btn: c,
+                reason: String(c.className || '-')
+            };
+        }
+    }
+    return { exists: false, btn: null, reason: 'not-found' };
+}
+
+function getTextareaValue() {
+    const el = document.querySelector('#search-input-box textarea')
+        || document.querySelector('textarea.scroll-display-none')
+        || document.querySelector('textarea');
+    return (el?.value || '').trim();
+}
+
+function decodeDataSvg(src) {
+    if (!src || !src.startsWith('data:image/svg+xml')) return '';
+    try {
+        const comma = src.indexOf(',');
+        if (comma === -1) return '';
+        const meta = src.slice(0, comma);
+        const payload = src.slice(comma + 1);
+        if (meta.includes(';base64')) return atob(payload);
+        return decodeURIComponent(payload);
+    } catch (_) {
+        return '';
+    }
+}
+
+function clickLikeUser(el) {
+    if (!el) return;
+    const mouseOpts = { bubbles: true, cancelable: true, view: window };
+    try { el.scrollIntoView({ block: 'center', inline: 'center' }); } catch (_) { }
+    try { el.dispatchEvent(new PointerEvent('pointerdown', { ...mouseOpts, pointerType: 'mouse' })); } catch (_) { }
+    try { el.dispatchEvent(new PointerEvent('pointerup', { ...mouseOpts, pointerType: 'mouse' })); } catch (_) { }
+    el.dispatchEvent(new MouseEvent('mousedown', mouseOpts));
+    el.dispatchEvent(new MouseEvent('mouseup', mouseOpts));
+    el.dispatchEvent(new MouseEvent('click', mouseOpts));
+    try { el.click(); } catch (_) { }
+}
+
+function uniqueElements(elements) {
+    const seen = new Set();
+    const result = [];
+    for (const el of elements) {
+        if (!el || seen.has(el)) continue;
+        seen.add(el);
+        result.push(el);
+    }
+    return result;
+}
+
+function describeElement(el) {
+    if (!el) return 'null';
+    const className = String(el.className || '').replace(/\s+/g, ' ').trim();
+    const text = (el.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 40);
+    return `${el.tagName.toLowerCase()} class="${className}" text="${text}"`;
+}
+
+function isVisible(el) {
+    if (!el) return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0 && el.offsetParent !== null;
+}
+
+function byXPath(xpath) {
+    try {
+        return document.evaluate(xpath, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue;
+    } catch (_) {
+        return null;
+    }
+}
+
 async function waitForEl(selector, timeout = 10000) {
     const start = Date.now();
     while (Date.now() - start < timeout) {

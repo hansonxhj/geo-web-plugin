@@ -12,6 +12,9 @@
 console.log('[GEO Yuanbao] 内容脚本注入 (含剪贴板拦截)');
 
 let _aborted = false;
+let _clipboardCapture = null;
+
+installClipboardBridge();
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (msg.type === 'GEO_ASK') {
@@ -254,6 +257,7 @@ async function getShareLink() {
         if (!copyBtn) throw new Error('找不到复制链接的可点击目标 (Logo)');
 
         await clearClipboardBeforeCopy();
+        _clipboardCapture = null;
 
         // 模拟更真实的点击序列
         const mouseOpts = { bubbles: true, cancelable: true, view: window };
@@ -264,6 +268,10 @@ async function getShareLink() {
 
         for (let i = 0; i < 40; i++) { // 最多等 12 秒
             await sleep(300);
+            if (_clipboardCapture) {
+                log('✓ 捕获到元宝 prompt/剪贴板链接');
+                return _clipboardCapture;
+            }
             try {
                 const text = await navigator.clipboard.readText();
                 const link = extractExpectedLink(text);
@@ -290,6 +298,47 @@ async function getShareLink() {
 function byXPath(xpath) {
     try { return document.evaluate(xpath, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue; }
     catch (e) { return null; }
+}
+
+function installClipboardBridge() {
+    window.addEventListener('geo-yuanbao-clipboard', (event) => {
+        const link = extractExpectedLink(event.detail?.text);
+        if (link) {
+            _clipboardCapture = link;
+            log('页面桥接捕获: ' + link.substring(0, 80));
+        }
+    });
+
+    const script = document.createElement('script');
+    script.textContent = `
+        (() => {
+            if (window.__geoYuanbaoClipboardBridgeInstalled) return;
+            window.__geoYuanbaoClipboardBridgeInstalled = true;
+
+            const emit = (text) => {
+                if (!text || !String(text).includes('http')) return;
+                window.dispatchEvent(new CustomEvent('geo-yuanbao-clipboard', {
+                    detail: { text: String(text) }
+                }));
+            };
+
+            const originalPrompt = window.prompt;
+            window.prompt = function(message, defaultValue) {
+                emit(defaultValue || message);
+                return defaultValue || '';
+            };
+
+            if (navigator.clipboard?.writeText) {
+                const originalWriteText = navigator.clipboard.writeText.bind(navigator.clipboard);
+                navigator.clipboard.writeText = function(text) {
+                    emit(text);
+                    return originalWriteText(text);
+                };
+            }
+        })();
+    `;
+    (document.documentElement || document.head || document.body).appendChild(script);
+    script.remove();
 }
 
 async function clearClipboardBeforeCopy() {

@@ -488,6 +488,12 @@ function installClipboardBridge() {
                 }));
             };
 
+            const originalPrompt = window.prompt;
+            window.prompt = function(message, defaultValue) {
+                emit(defaultValue || message);
+                return defaultValue || '';
+            };
+
             if (navigator.clipboard?.writeText) {
                 const originalWriteText = navigator.clipboard.writeText.bind(navigator.clipboard);
                 navigator.clipboard.writeText = function(text) {

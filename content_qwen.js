@@ -3,6 +3,9 @@
 console.log('[GEO Qwen] 内容脚本注入 (精简版)');
 
 let _aborted = false;
+let _clipboardCapture = null;
+
+installClipboardBridge();
 
 function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
 function log(msg) { 
@@ -236,6 +239,9 @@ async function getShareLink() {
 
     if (!copyBtn) throw new Error('找不到复制链接按钮');
 
+    _clipboardCapture = null;
+    await clearClipboardBeforeCopy();
+
     // 模拟更真实的点击序列
     clickLikeUser(copyBtn);
     log('已点击复制按钮，开始直接读取粘贴板...');
@@ -243,15 +249,20 @@ async function getShareLink() {
     // 等待链接产生
     for (let i = 0; i < 40; i++) {
         await sleep(300);
+        if (_clipboardCapture) {
+            log('✓ 捕获到千问 prompt/剪贴板链接');
+            document.body.click();
+            return _clipboardCapture;
+        }
         try {
             const text = await navigator.clipboard.readText();
-            if (text && text.includes('http')) {
-                log('✓ 成功直接读到链接');
-                // 点击完成后关掉弹窗，防止影响后续
+            const link = extractExpectedLink(text);
+            if (link) {
+                log('✓ 成功直接读到千问链接');
                 document.body.click(); 
-                const matched = text.match(/https?:\/\/[^\s]+/) || [text];
-                return matched[0];
+                return link;
             }
+            logIgnoredClipboardLink(text);
         } catch (e) {
             // 忽略读取错误
         }
@@ -266,6 +277,78 @@ function byXPath(xpath) {
     } catch (_) {
         return null;
     }
+}
+
+function installClipboardBridge() {
+    window.addEventListener('geo-qwen-clipboard', (event) => {
+        const link = extractExpectedLink(event.detail?.text);
+        if (link) {
+            _clipboardCapture = link;
+            log('页面桥接捕获: ' + link.substring(0, 80));
+        } else {
+            logIgnoredClipboardLink(event.detail?.text);
+        }
+    });
+
+    const script = document.createElement('script');
+    script.textContent = `
+        (() => {
+            if (window.__geoQwenClipboardBridgeInstalled) return;
+            window.__geoQwenClipboardBridgeInstalled = true;
+
+            const emit = (text) => {
+                if (!text || !String(text).includes('http')) return;
+                window.dispatchEvent(new CustomEvent('geo-qwen-clipboard', {
+                    detail: { text: String(text) }
+                }));
+            };
+
+            const originalPrompt = window.prompt;
+            window.prompt = function(message, defaultValue) {
+                emit(defaultValue || message);
+                return defaultValue || '';
+            };
+
+            if (navigator.clipboard?.writeText) {
+                const originalWriteText = navigator.clipboard.writeText.bind(navigator.clipboard);
+                navigator.clipboard.writeText = function(text) {
+                    emit(text);
+                    return originalWriteText(text);
+                };
+            }
+        })();
+    `;
+    (document.documentElement || document.head || document.body).appendChild(script);
+    script.remove();
+}
+
+async function clearClipboardBeforeCopy() {
+    try {
+        await navigator.clipboard.writeText('');
+        log('复制前已清空剪贴板');
+    } catch (_) { }
+}
+
+function logIgnoredClipboardLink(text) {
+    if (text && String(text).includes('http')) {
+        log('忽略非千问剪贴板链接: ' + String(text).substring(0, 80));
+    }
+}
+
+function extractExpectedLink(text) {
+    if (!text || !String(text).includes('http')) return null;
+
+    const urls = String(text).match(/https?:\/\/[^\s"'<>，。；、)）\]]+/g) || [];
+    for (const rawUrl of urls) {
+        try {
+            const url = new URL(rawUrl);
+            if (url.hostname.toLowerCase() === 'www.qianwen.com' && url.pathname.startsWith('/share/chat/')) {
+                return url.href;
+            }
+        } catch (_) { }
+    }
+
+    return null;
 }
 
 // ==================== 监听入口 ====================

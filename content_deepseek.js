@@ -14,6 +14,9 @@ console.log('[GEO DeepSeek] 内容脚本注入');
 console.log('[GEO DeepSeek] 内容脚本注入 (精简版)');
 
 let _aborted = false;
+let _clipboardCapture = null;
+
+installClipboardBridge();
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (msg.type === 'GEO_ASK' && msg.platform === 'deepseek') {
@@ -182,6 +185,9 @@ async function clickCopyLink() {
     }
     if (!btn) throw new Error('找不到"创建并复制"按钮');
 
+    _clipboardCapture = null;
+    await clearClipboardBeforeCopy();
+
     // 模拟更真实的点击序列
     const mouseOpts = { bubbles: true, cancelable: true, view: window };
     btn.dispatchEvent(new MouseEvent('mousedown', mouseOpts));
@@ -191,13 +197,18 @@ async function clickCopyLink() {
 
     for (let i = 0; i < 40; i++) {
         await sleep(300);
+        if (_clipboardCapture) {
+            log('✓ 捕获到 DeepSeek prompt/剪贴板链接');
+            return _clipboardCapture;
+        }
         try {
             const text = await navigator.clipboard.readText();
-            if (text && text.includes('http')) {
-                log('✓ 成功直接读到链接');
-                const matched = text.match(/https?:\/\/[^\s]+/) || [text];
-                return matched[0];
+            const link = extractExpectedLink(text);
+            if (link) {
+                log('✓ 成功直接读到 DeepSeek 链接');
+                return link;
             }
+            logIgnoredClipboardLink(text);
         } catch (e) {
             // 忽略读取错误
         }
@@ -209,6 +220,78 @@ async function clickCopyLink() {
 function byXPath(xpath) {
     try { return document.evaluate(xpath, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue; }
     catch (e) { return null; }
+}
+
+function installClipboardBridge() {
+    window.addEventListener('geo-deepseek-clipboard', (event) => {
+        const link = extractExpectedLink(event.detail?.text);
+        if (link) {
+            _clipboardCapture = link;
+            log('页面桥接捕获: ' + link.substring(0, 80));
+        } else {
+            logIgnoredClipboardLink(event.detail?.text);
+        }
+    });
+
+    const script = document.createElement('script');
+    script.textContent = `
+        (() => {
+            if (window.__geoDeepSeekClipboardBridgeInstalled) return;
+            window.__geoDeepSeekClipboardBridgeInstalled = true;
+
+            const emit = (text) => {
+                if (!text || !String(text).includes('http')) return;
+                window.dispatchEvent(new CustomEvent('geo-deepseek-clipboard', {
+                    detail: { text: String(text) }
+                }));
+            };
+
+            const originalPrompt = window.prompt;
+            window.prompt = function(message, defaultValue) {
+                emit(defaultValue || message);
+                return defaultValue || '';
+            };
+
+            if (navigator.clipboard?.writeText) {
+                const originalWriteText = navigator.clipboard.writeText.bind(navigator.clipboard);
+                navigator.clipboard.writeText = function(text) {
+                    emit(text);
+                    return originalWriteText(text);
+                };
+            }
+        })();
+    `;
+    (document.documentElement || document.head || document.body).appendChild(script);
+    script.remove();
+}
+
+async function clearClipboardBeforeCopy() {
+    try {
+        await navigator.clipboard.writeText('');
+        log('复制前已清空剪贴板');
+    } catch (_) { }
+}
+
+function logIgnoredClipboardLink(text) {
+    if (text && String(text).includes('http')) {
+        log('忽略非 DeepSeek 剪贴板链接: ' + String(text).substring(0, 80));
+    }
+}
+
+function extractExpectedLink(text) {
+    if (!text || !String(text).includes('http')) return null;
+
+    const urls = String(text).match(/https?:\/\/[^\s"'<>，。；、)）\]]+/g) || [];
+    for (const rawUrl of urls) {
+        try {
+            const url = new URL(rawUrl);
+            if (url.hostname.toLowerCase() === 'chat.deepseek.com' && url.pathname.startsWith('/share/')) {
+                return url.href;
+            }
+        } catch (_) { }
+    }
+
+    return null;
 }
 async function waitForEl(selector, timeout = 10000) {
     const start = Date.now();
