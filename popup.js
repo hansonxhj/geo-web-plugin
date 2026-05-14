@@ -5,6 +5,9 @@
 let results = [];
 let isRunning = false;
 let logOpen = true;
+const MAX_RENDER_REPLY_CHARS = 500;
+const MAX_RENDER_ROWS = 100;
+const MAX_RESTORE_LOG_LINES = 80;
 
 // ==================== 问题管理 ====================
 function updateQNumbers() {
@@ -108,7 +111,8 @@ function renderResults() {
   document.getElementById('resultsCount').textContent = `${results.length} 条记录`;
 
   body.innerHTML = '';
-  results.forEach((row, idx) => {
+  const visibleResults = results.slice(-MAX_RENDER_ROWS);
+  visibleResults.forEach((row, idx) => {
     const tr = document.createElement('tr');
     tr.className = 'result-row-anim';
     tr.style.animationDelay = `${idx * 0.04}s`;
@@ -122,7 +126,11 @@ function renderResults() {
     else if (lowerModel.includes('minimax')) modelClass = 'minimax';
     else if (lowerModel.includes('glm') || lowerModel.includes('智谱')) modelClass = 'glm';
 
-    const replyClass = row.reply.startsWith('[错误]') ? 'error-text' : '';
+    const reply = String(row.reply || '');
+    const displayReply = reply.length > MAX_RENDER_REPLY_CHARS
+      ? `${reply.slice(0, MAX_RENDER_REPLY_CHARS)}...`
+      : reply;
+    const replyClass = reply.startsWith('[错误]') ? 'error-text' : '';
     const linkHtml = row.link && row.link !== '-'
       ? `<a href="${row.link}" target="_blank">
            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
@@ -133,11 +141,21 @@ function renderResults() {
     tr.innerHTML = `
       <td><span class="model-badge ${modelClass}">${row.model}</span></td>
       <td style="font-size:11.5px">${escapeHtml(row.question)}</td>
-      <td><div class="reply-text ${replyClass}">${escapeHtml(row.reply)}</div></td>
+      <td><div class="reply-text ${replyClass}" title="${escapeHtml(reply.length > MAX_RENDER_REPLY_CHARS ? '回复已截断显示，导出保留完整内容' : '')}">${escapeHtml(displayReply)}</div></td>
       <td class="link-cell">${linkHtml}</td>
     `;
     body.appendChild(tr);
   });
+
+  if (results.length > visibleResults.length) {
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+      <td colspan="4" style="text-align:center;color:#8b90a8;font-size:11px;padding:8px">
+        仅显示最近 ${visibleResults.length} 条，导出会包含全部 ${results.length} 条
+      </td>
+    `;
+    body.insertBefore(tr, body.firstChild);
+  }
 }
 
 function escapeHtml(str) {
@@ -240,8 +258,24 @@ chrome.runtime.onMessage.addListener((msg) => {
 
 // ==================== 初始化：恢复状态 ====================
 document.addEventListener('DOMContentLoaded', () => {
+  bindEvents();
+  requestAnimationFrame(restoreState);
+});
+
+function restoreState() {
+  chrome.runtime.sendMessage({ type: 'GEO_GET_STATE' }, (state) => {
+    const running = !chrome.runtime.lastError && !!state?.running;
+    restoreStorageState(running);
+  });
+}
+
+function restoreStorageState(running) {
   // 从 storage 恢复上次结果和运行状态
-  chrome.storage.local.get(['geoResults', 'geoRunning', 'geoLog', 'geoProgress'], (data) => {
+  chrome.storage.local.get(['geoResults', 'geoLog', 'geoProgress'], (data) => {
+    setRunningUI(running);
+    setStatus(running ? '运行中' : '就绪', running ? 'running' : 'idle');
+    if (!running) hideProgress();
+
     // 恢复结果
     if (Array.isArray(data.geoResults) && data.geoResults.length > 0) {
       results = data.geoResults;
@@ -250,24 +284,22 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // 恢复运行状态
-    if (data.geoRunning) {
-      setRunningUI(true);
-      setStatus('运行中', 'running');
+    if (running) {
       addLog('后台任务仍在运行中...', 'info');
     }
 
     // 恢复进度
-    if (data.geoProgress && data.geoRunning) {
+    if (data.geoProgress && running) {
       const p = data.geoProgress;
       setProgress(p.label, p.current, p.total, p.currentItem);
     }
 
-    // 恢复日志（全部）
+    // 恢复日志（最近一部分）
     if (Array.isArray(data.geoLog) && data.geoLog.length > 0) {
       const body = document.getElementById('logBody');
       const logSection = document.getElementById('logSection');
       logSection.style.display = 'block';
-      data.geoLog.forEach(entry => {
+      data.geoLog.slice(-MAX_RESTORE_LOG_LINES).forEach(entry => {
         const line = document.createElement('div');
         line.className = 'log-line';
         line.innerHTML = `<span class="log-time">${entry.time}</span><span class="log-msg ${entry.level}">${entry.msg}</span>`;
@@ -276,7 +308,9 @@ document.addEventListener('DOMContentLoaded', () => {
       body.scrollTop = body.scrollHeight;
     }
   });
+}
 
+function bindEvents() {
   // 按钮事件绑定
   document.getElementById('runBtn').addEventListener('click', startAutomation);
   document.getElementById('exportBtn').addEventListener('click', exportCSV);
@@ -297,4 +331,4 @@ document.addEventListener('DOMContentLoaded', () => {
       chk.closest('.chip').classList.toggle('active', chk.checked);
     });
   });
-});
+}

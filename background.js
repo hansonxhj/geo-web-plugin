@@ -45,6 +45,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         return true;
     }
 
+    if (msg.type === 'GEO_GET_STATE') {
+        if (!isRunning) {
+            chrome.storage.local.set({ geoRunning: false });
+        }
+        sendResponse({ ok: true, running: isRunning });
+        return true;
+    }
+
     if (msg.type === 'GEO_LOG') {
         pushLog(msg.msg, msg.level || 'normal');
         return true;
