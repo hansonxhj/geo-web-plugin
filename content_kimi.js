@@ -437,7 +437,7 @@ async function clickCopyLink() {
     log('已点击复制按钮，开始轮询剪贴板...');
 
     // 3. 轮询剪贴板拦截捕获结果（优先）+ navigator.clipboard.readText（备选）
-    for (let j = 0; j < 40; j++) {
+    for (let j = 0; j < 60; j++) {
         await sleep(300);
         // 优先：通过拦截捕获
         if (_clipboardCapture) {

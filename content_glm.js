@@ -347,22 +347,15 @@ async function clickShare() {
 async function clickShareAndWaitForLink(shareBtn) {
     const targets = uniqueElements([
         shareBtn,
-        shareBtn.querySelector?.('.share-icon-box'),
-        shareBtn.closest?.('.agent-share'),
-        shareBtn.closest?.('.agent-share-container'),
-        shareBtn.parentElement,
-        shareBtn.querySelector?.('.share-icon')
+        shareBtn.querySelector?.('.share-icon-box')
     ]).filter(Boolean);
 
     for (const target of targets) {
         log(`尝试点击分享目标: ${describeElement(target)}`);
         clickLikeUser(target);
 
-        const link = await waitForShareLinkAfterClick(1800);
+        const link = await waitForShareLinkAfterClick(5000);
         if (link) return link;
-
-        const popupLink = await clickSharePopupActions();
-        if (popupLink) return popupLink;
     }
 
     return null;
@@ -473,9 +466,7 @@ async function findShareButton() {
     const isShareEl = (el) => {
         if (!el || !isVisible(el)) return false;
         const className = String(el.className || '');
-        return className.includes('agent-share')
-            || className.includes('share-icon-box')
-            || !!el.querySelector?.('.share-icon, .share-icon-box');
+        return className.includes('share-icon-box') || el.matches?.('.share-icon-box');
     };
 
     const answerRows = Array.from(document.querySelectorAll('[id^="row-answer-"], .answer-content-wrap'))
@@ -490,12 +481,12 @@ async function findShareButton() {
         row.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
         await sleep(250);
 
-        const scoped = Array.from(row.querySelectorAll('.agent-share .share-icon-box, .agent-share, .share-icon-box, [class*="share"]'))
+        const scoped = Array.from(row.querySelectorAll('.share-icon-box'))
             .find(isShareEl);
-        if (scoped) return scoped.closest('.agent-share') || scoped;
+        if (scoped) return scoped;
     }
 
-    const all = Array.from(document.querySelectorAll('.agent-share .share-icon-box, .agent-share, .share-icon-box, [class*="share"]'))
+    const all = Array.from(document.querySelectorAll('.share-icon-box'))
         .filter(isShareEl);
     return all[all.length - 1] || null;
 }

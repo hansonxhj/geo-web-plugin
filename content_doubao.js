@@ -240,7 +240,7 @@ async function clickCopyLink() {
         return orig(t);
     };
     copyBtn.click();
-    await sleep(1000);
+    await sleep(3000);
     navigator.clipboard.writeText = orig;
 
     const extractLink = (text) => {
@@ -254,6 +254,17 @@ async function clickCopyLink() {
 
     const bridgedLink = extractLink(_clipboardCapture);
     if (bridgedLink) return bridgedLink;
+
+    for (let i = 0; i < 30; i++) {
+        await sleep(300);
+        const delayedBridgeLink = extractLink(_clipboardCapture);
+        if (delayedBridgeLink) return delayedBridgeLink;
+        try {
+            const t = await navigator.clipboard.readText();
+            const textLink = extractLink(t);
+            if (textLink) return textLink;
+        } catch (_) { }
+    }
 
     try {
         const t = await navigator.clipboard.readText();
