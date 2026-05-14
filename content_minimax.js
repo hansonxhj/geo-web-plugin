@@ -7,7 +7,7 @@
 // 分享按钮: button.button.white.ant-dropdown-trigger (顶部, 含"分享"文字)
 // 复制链接: /html/body/div[6]/div/ul/li[1] → 下拉菜单第1项(含"分享"文字的 li)
 
-const MINIMAX_SCRIPT_VERSION = '2026-04-18-v6';
+const MINIMAX_SCRIPT_VERSION = '2026-05-14-v7';
 console.log(`[GEO MiniMax] 内容脚本注入 (${MINIMAX_SCRIPT_VERSION})`);
 
 let _aborted = false;
@@ -54,17 +54,23 @@ async function runFlow(question) {
     log('Step 7: 抓取回复...');
     const reply = await waitForReply(question, 45000, baseline);
 
-    await assertGenerationCompleteBeforeShare();
+    let shareLink = null;
+    try {
+        await assertGenerationCompleteBeforeShare();
 
-    log('Step 8: 点击分享按钮...');
-    await clickShareButton();
-    await sleep(1000);
+        log('Step 8: 点击分享按钮...');
+        await clickShareButton();
+        await sleep(1000);
 
-    log('Step 9: 从下拉菜单点击复制链接...');
-    const shareLink = await clickCopyLink();
+        log('Step 9: 从下拉菜单点击复制链接...');
+        shareLink = await clickCopyLink();
+    } catch (e) {
+        log(`获取链接失败: ${e.message}`);
+        return { success: false, partial: true, reply: reply || '(获取失败)', link: '待补充', error: e.message };
+    }
 
     if (!shareLink) {
-        throw new Error('获取分享链接失败，请检查分享功能是否正常');
+        return { success: false, partial: true, reply: reply || '(获取失败)', link: '待补充', error: '获取分享链接失败，请检查分享功能是否正常' };
     }
 
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
@@ -338,9 +344,10 @@ function isSendButtonReady() {
 }
 
 function getStopButtonInfo() {
-    const candidates = Array.from(document.querySelectorAll(
-        'div.bg-icon_default_quaternary, button, [role="button"], [data-input-icon="true"]'
-    ));
+    const inputWrap = document.getElementById('input-send-icon')?.parentElement
+        || document.querySelector('div.tiptap-editor[contenteditable="true"]')?.closest('main')
+        || document;
+    const candidates = Array.from(inputWrap.querySelectorAll('div.bg-icon_default_quaternary'));
 
     for (const el of candidates) {
         if (!isVisible(el)) continue;
@@ -350,11 +357,11 @@ function getStopButtonInfo() {
         const hasStopClass = className.includes('bg-icon_default_quaternary');
         const hasSquareSvg = Array.from(el.querySelectorAll('svg path')).some(path => {
             const d = path.getAttribute('d') || '';
-            return d.startsWith('M0 3C0 1.34315') || d.includes('H9C10.6569') || d.includes('V9C10.6569');
+            return d.startsWith('M0 3C0 1.34315 1.34315 0 3 0H9');
         });
-        const saysStop = text.includes('停止') || (el.getAttribute('aria-label') || '').includes('停止');
+        const saysStop = (el.getAttribute('aria-label') || '').includes('停止');
 
-        if (hasStopClass || hasSquareSvg || saysStop) {
+        if ((hasStopClass && hasSquareSvg) || saysStop) {
             return {
                 exists: true,
                 el,

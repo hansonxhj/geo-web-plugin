@@ -55,11 +55,17 @@ async function runFlow(question) {
     log('Step 7: 抓取回复...');
     const reply = await waitForReply(question, 45000, baseline);
 
-    log('Step 8: 点击分享按钮获取链接...');
-    const shareLink = await clickShare();
+    let shareLink = null;
+    try {
+        log('Step 8: 点击分享按钮获取链接...');
+        shareLink = await clickShare();
+    } catch (e) {
+        log(`获取链接失败: ${e.message}`);
+        return { success: false, partial: true, reply: reply || '(获取失败)', link: '待补充', error: e.message };
+    }
 
     if (!shareLink) {
-        throw new Error('获取分享链接失败，请检查分享功能是否正常');
+        return { success: false, partial: true, reply: reply || '(获取失败)', link: '待补充', error: '获取分享链接失败，请检查分享功能是否正常' };
     }
 
     return { success: true, reply: reply || '(获取失败)', link: shareLink };

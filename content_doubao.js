@@ -71,20 +71,26 @@ async function runFlow(question) {
     const reply = grabReply();
     log(`回复长度: ${reply.length} 字`);
 
-    // Step 8: 点击分享按钮
-    log('Step 8: 点击分享...');
-    await clickShareButton();
-    await sleep(1800);
+    let shareLink = null;
+    try {
+        // Step 8: 点击分享按钮
+        log('Step 8: 点击分享...');
+        await clickShareButton();
+        await sleep(1800);
 
-    // Step 9: 点击"复制链接"
-    log('Step 9: 复制链接...');
-    const shareLink = await clickCopyLink();
-    log(`链接: ${shareLink}`);
+        // Step 9: 点击"复制链接"
+        log('Step 9: 复制链接...');
+        shareLink = await clickCopyLink();
+        log(`链接: ${shareLink}`);
+    } catch (e) {
+        log(`获取链接失败: ${e.message}`);
+        return { success: false, partial: true, reply: reply || '(获取失败)', link: '待补充', error: e.message };
+    }
 
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
 
     if (!shareLink) {
-        throw new Error('获取分享链接失败，请检查分享功能是否正常');
+        return { success: false, partial: true, reply: reply || '(获取失败)', link: '待补充', error: '获取分享链接失败，请检查分享功能是否正常' };
     }
     return { success: true, reply: reply || '(获取失败)', link: shareLink };
 }

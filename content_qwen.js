@@ -94,7 +94,7 @@ async function runAuto(question) {
     }
 
     if (!shareLink) {
-        throw new Error('获取分享链接失败，请检查分享功能是否正常');
+        return { success: false, partial: true, reply, link: '待补充', error: '获取分享链接失败，请检查分享功能是否正常' };
     }
     return { success: true, reply, link: shareLink };
 }

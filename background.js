@@ -72,10 +72,13 @@ async function runAutomation(platforms, questions) {
     pushLog(`开始自动测试：${platforms.length} 个平台 × ${questions.length} 个问题`, 'info');
     pushProgress('正在采集...', 0, total, '');
 
-    for (const platform of platforms) {
+    for (let qIndex = 0; qIndex < questions.length; qIndex++) {
+        const question = questions[qIndex];
         if (!isRunning) break;
 
-        for (const question of questions) {
+        pushLog(`开始第 ${qIndex + 1}/${questions.length} 个问题：${question}`, 'info');
+
+        for (const platform of platforms) {
             if (!isRunning) break;
 
             const label = `[${platform.toUpperCase()}] ${question}`;
@@ -84,8 +87,13 @@ async function runAutomation(platforms, questions) {
 
             try {
                 const result = await askPlatform(platform, question);
-                await appendResult(result);
-                pushLog(`✓ 回复 ${result.reply.length} 字`, 'success');
+                const row = toResultRow(result);
+                await appendResult(row);
+                if (result.partial) {
+                    pushLog(`⚠ 回复已保存，但分享链接待补充: ${result.error || '未知原因'}，保留标签页 tabId=${result.tabId}`, 'warning');
+                } else {
+                    pushLog(`✓ 回复 ${row.reply.length} 字`, 'success');
+                }
             } catch (e) {
                 pushLog(`✗ ${e.message}`, 'error');
                 await appendResult({
@@ -116,8 +124,17 @@ async function askPlatform(platform, question) {
     // 每个问题都打开一个新 Tab，避免复用旧会话导致回复带上历史上下文。
     let tab = await createFreshTab(config.url);
     if (!tab) throw new Error('无法打开目标页面');
+    pushLog(`[${config.modelName}] 标签页已打开: tabId=${tab.id}`, 'info');
 
-    await waitForTabLoaded(tab.id);
+    try {
+        await waitForTabLoaded(tab.id, 15000);
+        pushLog(`[${config.modelName}] 页面加载完成，开始执行内容脚本`, 'info');
+    } catch (e) {
+        // 有些 SPA 会长期保持 loading 状态，但 DOM 已可用；交给内容脚本继续等待输入框。
+        pushLog(`[${config.modelName}] 页面加载状态超时，继续尝试内容脚本等待 DOM`, 'warning');
+    }
+
+    await injectMainWorldClipboardBridge(tab.id, platform, config.modelName);
 
     // 通过内容脚本执行自动化。扩展刚更新后，已打开的页面可能还没有注入内容脚本，
     // 这里会自动注入对应平台脚本并重试一次。
@@ -133,11 +150,26 @@ async function askPlatform(platform, question) {
         }
         
         if (resp?.success) {
-            return { 
+            const result = { 
                 model: config.modelName, 
                 question, 
                 reply: resp.reply || '(空)', 
                 link: resp.link 
+            };
+            await closeTabAfterSuccess(tab.id, config.modelName);
+            return result;
+        }
+
+        if (resp?.partial) {
+            pushLog(`[${config.modelName}] 回复已获取但链接失败，保留标签页便于补链: tabId=${tab.id}`, 'warning');
+            return {
+                model: config.modelName,
+                question,
+                reply: resp.reply || '(空)',
+                link: resp.link || '待补充',
+                partial: true,
+                error: resp.error || '分享链接获取失败',
+                tabId: tab.id
             };
         }
         
@@ -145,8 +177,18 @@ async function askPlatform(platform, question) {
         throw new Error(resp?.error || '内容脚本返回失败');
         
     } catch (e) {
+        pushLog(`[${config.modelName}] 执行失败，保留标签页便于排查: tabId=${tab.id}`, 'warning');
         throw new Error(`内容脚本不可用: ${e.message}。请确保扩展已安装且页面已加载。`);
     }
+}
+
+function toResultRow(result) {
+    return {
+        model: result.model,
+        question: result.question,
+        reply: result.reply,
+        link: result.link || '-'
+    };
 }
 
 async function createFreshTab(url) {
@@ -171,6 +213,50 @@ async function injectContentScript(tabId, scriptFile) {
     });
 }
 
+async function injectMainWorldClipboardBridge(tabId, platform, modelName) {
+    try {
+        await chrome.scripting.executeScript({
+            target: { tabId },
+            world: 'MAIN',
+            func: (eventName, markerName) => {
+                if (window[markerName]) return;
+                window[markerName] = true;
+
+                const emit = (text) => {
+                    if (!text || !String(text).includes('http')) return;
+                    window.dispatchEvent(new CustomEvent(eventName, {
+                        detail: { text: String(text) }
+                    }));
+                };
+
+                const originalPrompt = window.prompt;
+                window.prompt = function(message, defaultValue) {
+                    emit(defaultValue || message);
+                    return defaultValue || '';
+                };
+
+                if (navigator.clipboard?.writeText) {
+                    const originalWriteText = navigator.clipboard.writeText.bind(navigator.clipboard);
+                    navigator.clipboard.writeText = function(text) {
+                        emit(text);
+                        return originalWriteText(text);
+                    };
+                }
+
+                document.addEventListener('copy', (event) => {
+                    const data = event.clipboardData;
+                    const text = data && (data.getData('text/plain') || data.getData('text'));
+                    emit(text || window.getSelection()?.toString());
+                }, true);
+            },
+            args: [`geo-${platform}-clipboard`, `__geo_${platform}_main_clipboard_bridge__`]
+        });
+        pushLog(`[${modelName}] 已安装主世界剪贴板桥接`, 'info');
+    } catch (e) {
+        pushLog(`[${modelName}] 主世界剪贴板桥接安装失败，继续执行: ${e.message}`, 'warning');
+    }
+}
+
 async function waitForTabLoaded(tabId, timeout = 30000) {
     const tab = await chrome.tabs.get(tabId);
     if (tab.status === 'complete') return;
@@ -191,6 +277,15 @@ async function waitForTabLoaded(tabId, timeout = 30000) {
 
         chrome.tabs.onUpdated.addListener(listener);
     });
+}
+
+async function closeTabAfterSuccess(tabId, modelName) {
+    try {
+        await chrome.tabs.remove(tabId);
+        pushLog(`[${modelName}] 已完成并关闭标签页: tabId=${tabId}`, 'info');
+    } catch (e) {
+        pushLog(`[${modelName}] 完成后关闭标签页失败: ${e.message}`, 'warning');
+    }
 }
 
 function sleep(ms) {
