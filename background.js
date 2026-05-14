@@ -161,6 +161,18 @@ async function askPlatform(platform, question) {
         }
 
         if (resp?.partial) {
+            const recoveredLink = await recoverGlmShareLinkIfNeeded(platform, tab.id, config.modelName);
+            if (recoveredLink) {
+                pushLog(`[${config.modelName}] ✓ Debugger 真实点击补获分享链接`, 'success');
+                await closeTabAfterSuccess(tab.id, config.modelName);
+                return {
+                    model: config.modelName,
+                    question,
+                    reply: resp.reply || '(空)',
+                    link: recoveredLink
+                };
+            }
+
             pushLog(`[${config.modelName}] 回复已获取但链接失败，保留标签页便于补链: tabId=${tab.id}`, 'warning');
             return {
                 model: config.modelName,
@@ -218,12 +230,13 @@ async function injectMainWorldClipboardBridge(tabId, platform, modelName) {
         await chrome.scripting.executeScript({
             target: { tabId },
             world: 'MAIN',
-            func: (eventName, markerName) => {
+            func: (eventName, markerName, platformName) => {
                 if (window[markerName]) return;
                 window[markerName] = true;
 
                 const emit = (text) => {
                     if (!text || !String(text).includes('http')) return;
+                    window[`__geo_${platformName}_last_clipboard_text__`] = String(text);
                     window.dispatchEvent(new CustomEvent(eventName, {
                         detail: { text: String(text) }
                     }));
@@ -249,12 +262,132 @@ async function injectMainWorldClipboardBridge(tabId, platform, modelName) {
                     emit(text || window.getSelection()?.toString());
                 }, true);
             },
-            args: [`geo-${platform}-clipboard`, `__geo_${platform}_main_clipboard_bridge__`]
+            args: [`geo-${platform}-clipboard`, `__geo_${platform}_main_clipboard_bridge__`, platform]
         });
         pushLog(`[${modelName}] 已安装主世界剪贴板桥接`, 'info');
     } catch (e) {
         pushLog(`[${modelName}] 主世界剪贴板桥接安装失败，继续执行: ${e.message}`, 'warning');
     }
+}
+
+async function recoverGlmShareLinkIfNeeded(platform, tabId, modelName) {
+    if (platform !== 'glm') return null;
+
+    try {
+        pushLog(`[${modelName}] 尝试 Debugger 真实鼠标点击补获分享链接...`, 'info');
+        const before = await readTabClipboardLink(tabId, platform);
+        if (before) {
+            pushLog(`[${modelName}] Debugger 前已读到分享链接`, 'success');
+            return before;
+        }
+
+        const point = await chrome.tabs.sendMessage(tabId, { type: 'GEO_GLM_SHARE_COORDS' });
+        if (!point?.success) {
+            pushLog(`[${modelName}] 获取分享按钮坐标失败: ${point?.error || '未知错误'}`, 'warning');
+            return null;
+        }
+
+        pushLog(`[${modelName}] Debugger 点击坐标: (${point.x}, ${point.y}), hit=${point.hit || '-'}`, 'info');
+        await dispatchDebuggerMouseClick(tabId, point.x, point.y);
+
+        for (let i = 0; i < 40; i++) {
+            await sleep(300);
+            const link = await readTabClipboardLink(tabId, platform);
+            if (link) return link;
+        }
+
+        return null;
+    } catch (e) {
+        pushLog(`[${modelName}] Debugger 补获失败: ${e.message}`, 'warning');
+        return null;
+    }
+}
+
+async function dispatchDebuggerMouseClick(tabId, x, y) {
+    const target = { tabId };
+    let attached = false;
+    try {
+        await chrome.debugger.attach(target, '1.3');
+        attached = true;
+        await chrome.debugger.sendCommand(target, 'Input.dispatchMouseEvent', {
+            type: 'mouseMoved',
+            x: Math.max(1, x - 28),
+            y: Math.max(1, y - 16),
+            button: 'none',
+            pointerType: 'mouse'
+        });
+        await sleep(120);
+        await chrome.debugger.sendCommand(target, 'Input.dispatchMouseEvent', {
+            type: 'mouseMoved',
+            x,
+            y,
+            button: 'none',
+            pointerType: 'mouse'
+        });
+        await sleep(500);
+        await chrome.debugger.sendCommand(target, 'Input.dispatchMouseEvent', {
+            type: 'mousePressed',
+            x,
+            y,
+            button: 'left',
+            buttons: 1,
+            clickCount: 1,
+            pointerType: 'mouse'
+        });
+        await sleep(90);
+        await chrome.debugger.sendCommand(target, 'Input.dispatchMouseEvent', {
+            type: 'mouseReleased',
+            x,
+            y,
+            button: 'left',
+            buttons: 0,
+            clickCount: 1,
+            pointerType: 'mouse'
+        });
+    } finally {
+        if (attached) {
+            try { await chrome.debugger.detach(target); } catch (_) { }
+        }
+    }
+}
+
+async function readTabClipboardLink(tabId, platform) {
+    if (platform === 'glm') {
+        try {
+            const resp = await chrome.tabs.sendMessage(tabId, { type: 'GEO_GLM_READ_LINK' });
+            if (resp?.link) return resp.link;
+        } catch (_) { }
+    }
+
+    const [result] = await chrome.scripting.executeScript({
+        target: { tabId },
+        func: (platformName) => {
+            const extractExpectedLink = (text) => {
+                if (!text || !String(text).includes('http')) return null;
+                const urls = String(text).match(/https?:\/\/[^\s"'<>，。；、)）\]]+/g) || [];
+                for (const rawUrl of urls) {
+                    try {
+                        const url = new URL(rawUrl);
+                        const host = url.hostname.toLowerCase();
+                        if (platformName === 'glm' && (host === 'chatglm.cn' || host.endsWith('.chatglm.cn')) && url.pathname.startsWith('/share/')) {
+                            return url.href;
+                        }
+                    } catch (_) { }
+                }
+                return null;
+            };
+
+            const marker = window[`__geo_${platformName}_last_clipboard_text__`];
+            const markerLink = extractExpectedLink(marker);
+            if (markerLink) return markerLink;
+
+            return navigator.clipboard.readText()
+                .then(text => extractExpectedLink(text))
+                .catch(() => null);
+        },
+        args: [platform]
+    });
+    return result?.result || null;
 }
 
 async function waitForTabLoaded(tabId, timeout = 30000) {

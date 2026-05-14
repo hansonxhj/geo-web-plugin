@@ -9,7 +9,7 @@
 
 console.log('[GEO GLM] 内容脚本注入');
 
-const GLM_SCRIPT_VERSION = '2026-05-14-v4';
+const GLM_SCRIPT_VERSION = '2026-05-14-v5';
 
 let _aborted = false;
 let _clipboardCapture = null;
@@ -21,6 +21,18 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         _aborted = false;
         log(`脚本版本: ${GLM_SCRIPT_VERSION}`);
         runFlow(msg.question).then(sendResponse).catch(e => sendResponse({ success: false, error: e.message }));
+        return true;
+    }
+    if (msg.type === 'GEO_GLM_SHARE_COORDS') {
+        getShareClickPoint()
+            .then(sendResponse)
+            .catch(e => sendResponse({ success: false, error: e.message }));
+        return true;
+    }
+    if (msg.type === 'GEO_GLM_READ_LINK') {
+        readCurrentShareLink()
+            .then(link => sendResponse({ success: !!link, link }))
+            .catch(e => sendResponse({ success: false, error: e.message }));
         return true;
     }
     if (msg.type === 'GEO_ABORT') { _aborted = true; return true; }
@@ -311,6 +323,7 @@ async function clickShare() {
     await clearClipboardBeforeCopy();
 
     log(`准备点击分享按钮: ${describeElement(shareBtn)}`);
+    logSharePoint(shareBtn);
     const linkFromClick = await clickShareAndWaitForLink(shareBtn);
     if (linkFromClick) return linkFromClick;
     log('已点击分享按钮，开始直接读取粘贴板...');
@@ -347,14 +360,15 @@ async function clickShare() {
 async function clickShareAndWaitForLink(shareBtn) {
     const targets = uniqueElements([
         shareBtn,
-        shareBtn.querySelector?.('.share-icon-box')
+        shareBtn.querySelector?.('.share-icon-box'),
+        shareBtn.closest?.('.agent-share-container')
     ]).filter(Boolean);
 
     for (const target of targets) {
-        log(`尝试点击分享目标: ${describeElement(target)}`);
-        clickLikeUser(target);
+        log(`尝试悬浮并点击分享目标: ${describeElement(target)}`);
+        await hoverThenClickLikeUser(target, { hoverMs: 1000 });
 
-        const link = await waitForShareLinkAfterClick(5000);
+        const link = await waitForShareLinkAfterClick(8000);
         if (link) return link;
     }
 
@@ -387,6 +401,20 @@ async function waitForShareLinkAfterClick(timeout = 2000) {
         } catch (_) { }
     }
     return null;
+}
+
+async function readCurrentShareLink() {
+    if (_clipboardCapture) return _clipboardCapture;
+
+    const domLink = extractExpectedLinkFromDom();
+    if (domLink) return domLink;
+
+    try {
+        const text = await navigator.clipboard.readText();
+        return extractExpectedLink(text);
+    } catch (_) {
+        return null;
+    }
 }
 
 async function clickSharePopupActions() {
@@ -466,8 +494,30 @@ async function findShareButton() {
     const isShareEl = (el) => {
         if (!el || !isVisible(el)) return false;
         const className = String(el.className || '');
-        return className.includes('share-icon-box') || el.matches?.('.share-icon-box');
+        return className.includes('agent-share-container')
+            || className.includes('share-icon-box')
+            || el.matches?.('.agent-share-container, .share-icon-box');
     };
+
+    const exact = byXPath('/html/body/div[1]/div/section/main/div/div[1]/div[1]/div[3]/div[1]/div[1]');
+    if (isVisible(exact)) {
+        log('使用智谱 DOM 文档 XPath 找到分享按钮外层容器');
+        return exact;
+    }
+
+    const topShareContainer = Array.from(document.querySelectorAll('.agent-share-container'))
+        .find(isShareEl);
+    if (topShareContainer) {
+        log('使用顶部 agent-share-container 找到分享按钮外层容器');
+        return topShareContainer;
+    }
+
+    const topShareIcon = Array.from(document.querySelectorAll('.agent-share-container > .share-icon-box'))
+        .find(isShareEl);
+    if (topShareIcon) {
+        log('使用顶部 share-icon-box 找到分享按钮内层图标');
+        return topShareIcon;
+    }
 
     const answerRows = Array.from(document.querySelectorAll('[id^="row-answer-"], .answer-content-wrap'))
         .filter(isVisible);
@@ -489,6 +539,38 @@ async function findShareButton() {
     const all = Array.from(document.querySelectorAll('.share-icon-box'))
         .filter(isShareEl);
     return all[all.length - 1] || null;
+}
+
+async function getShareClickPoint() {
+    const shareBtn = await findShareButton();
+    if (!shareBtn) throw new Error('找不到分享按钮坐标');
+    try { shareBtn.scrollIntoView({ block: 'center', inline: 'center' }); } catch (_) { }
+    await sleep(300);
+    const rect = shareBtn.getBoundingClientRect();
+    if (!rect.width || !rect.height) throw new Error('分享按钮坐标不可用');
+    const x = Math.floor(rect.left + rect.width / 2);
+    const y = Math.floor(rect.top + rect.height / 2);
+    const hit = document.elementFromPoint(x, y) || shareBtn;
+    log(`提供 Debugger 点击坐标: center=(${x},${y}), rect=${Math.round(rect.width)}x${Math.round(rect.height)}, hit=${describeElement(hit)}`);
+    return {
+        success: true,
+        x,
+        y,
+        width: Math.round(rect.width),
+        height: Math.round(rect.height),
+        target: describeElement(shareBtn),
+        hit: describeElement(hit)
+    };
+}
+
+function logSharePoint(shareBtn) {
+    try {
+        const rect = shareBtn.getBoundingClientRect();
+        const x = Math.floor(rect.left + rect.width / 2);
+        const y = Math.floor(rect.top + rect.height / 2);
+        const hit = document.elementFromPoint(x, y) || shareBtn;
+        log(`分享按钮坐标: center=(${x},${y}), rect=${Math.round(rect.width)}x${Math.round(rect.height)}, hit=${describeElement(hit)}`);
+    } catch (_) { }
 }
 
 function installClipboardBridge() {
@@ -646,6 +728,73 @@ function clickLikeUser(el) {
     el.dispatchEvent(new MouseEvent('mouseup', mouseOpts));
     el.dispatchEvent(new MouseEvent('click', mouseOpts));
     try { el.click(); } catch (_) { }
+}
+
+async function hoverThenClickLikeUser(el, options = {}) {
+    if (!el) return;
+    const hoverMs = options.hoverMs ?? 800;
+    try { el.scrollIntoView({ block: 'center', inline: 'center' }); } catch (_) { }
+    await sleep(350);
+
+    const rect = el.getBoundingClientRect();
+    const x = Math.floor(rect.left + rect.width / 2);
+    const y = Math.floor(rect.top + rect.height / 2);
+    const startX = Math.max(1, Math.floor(x - Math.min(36, rect.width + 12)));
+    const startY = Math.max(1, Math.floor(y - Math.min(22, rect.height + 10)));
+    const topTarget = document.elementFromPoint(x, y) || el;
+    const mouseOpts = { bubbles: true, cancelable: true, view: window, clientX: x, clientY: y };
+    const path = [
+        [startX, startY],
+        [Math.floor((startX + x) / 2), Math.floor((startY + y) / 2)],
+        [Math.floor(x - 3), Math.floor(y - 2)],
+        [x, y]
+    ];
+
+    log(`拟人点击坐标: center=(${x},${y}), elementFromPoint=${describeElement(topTarget)}`);
+
+    for (const [px, py] of path) {
+        const stepOpts = { bubbles: true, cancelable: true, view: window, clientX: px, clientY: py };
+        const hit = document.elementFromPoint(px, py) || topTarget;
+        try { hit.dispatchEvent(new PointerEvent('pointermove', { ...stepOpts, pointerType: 'mouse', pointerId: 1, isPrimary: true })); } catch (_) { }
+        hit.dispatchEvent(new MouseEvent('mousemove', stepOpts));
+        await sleep(90);
+    }
+
+    for (const type of ['mouseenter', 'mouseover', 'mousemove']) {
+        el.dispatchEvent(new MouseEvent(type, mouseOpts));
+        topTarget.dispatchEvent(new MouseEvent(type, mouseOpts));
+        el.parentElement?.dispatchEvent(new MouseEvent(type, mouseOpts));
+        await sleep(160);
+    }
+
+    log(`悬浮等待 ${hoverMs}ms 后点击`);
+    await sleep(hoverMs);
+
+    try { el.focus?.(); } catch (_) { }
+    const downOpts = { ...mouseOpts, button: 0, buttons: 1 };
+    const upOpts = { ...mouseOpts, button: 0, buttons: 0 };
+    const eventTargets = uniqueElements([topTarget, el, el.querySelector?.('.share-icon-box'), el.parentElement]).filter(Boolean);
+
+    for (const target of eventTargets) {
+        try { target.dispatchEvent(new PointerEvent('pointerover', { ...mouseOpts, pointerType: 'mouse', pointerId: 1, isPrimary: true })); } catch (_) { }
+        try { target.dispatchEvent(new PointerEvent('pointerenter', { ...mouseOpts, pointerType: 'mouse', pointerId: 1, isPrimary: true })); } catch (_) { }
+        try { target.dispatchEvent(new PointerEvent('pointermove', { ...mouseOpts, pointerType: 'mouse', pointerId: 1, isPrimary: true })); } catch (_) { }
+    }
+
+    for (const target of eventTargets) {
+        try { target.dispatchEvent(new PointerEvent('pointerdown', { ...downOpts, pointerType: 'mouse', pointerId: 1, isPrimary: true })); } catch (_) { }
+        target.dispatchEvent(new MouseEvent('mousedown', downOpts));
+    }
+    await sleep(140);
+    for (const target of eventTargets) {
+        try { target.dispatchEvent(new PointerEvent('pointerup', { ...upOpts, pointerType: 'mouse', pointerId: 1, isPrimary: true })); } catch (_) { }
+        target.dispatchEvent(new MouseEvent('mouseup', upOpts));
+        target.dispatchEvent(new MouseEvent('click', upOpts));
+    }
+    try { el.click(); } catch (_) { }
+    if (topTarget !== el) {
+        try { topTarget.click(); } catch (_) { }
+    }
 }
 
 function uniqueElements(elements) {
